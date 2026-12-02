@@ -59,6 +59,231 @@
     "margin_rate": 0.09,
     "commission_per_lot": 2.0
   },
+  "TA": {
+    "exchange": "CZCE",
+    "name": "pta",
+    "name_zh": "PTA",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.12,
+    "commission_per_lot": 3.0
+  },
+  "MA": {
+    "exchange": "CZCE",
+    "name": "methanol",
+    "name_zh": "甲醇",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.12,
+    "commission_rate": 1e-04
+  },
+  "OI": {
+    "exchange": "CZCE",
+    "name": "rapeseed_oil",
+    "name_zh": "菜油",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
+  "RM": {
+    "exchange": "CZCE",
+    "name": "rapeseed_meal",
+    "name_zh": "菜粕",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 1.5
+  },
+  "SF": {
+    "exchange": "CZCE",
+    "name": "ferrosilicon",
+    "name_zh": "硅铁",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
+  "SM": {
+    "exchange": "CZCE",
+    "name": "silicomanganese",
+    "name_zh": "锰硅",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
+  "UR": {
+    "exchange": "CZCE",
+    "name": "urea",
+    "name_zh": "尿素",
+    "start_year": 2019,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 20.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.11,
+    "commission_rate": 1e-04
+  },
+  "PF": {
+    "exchange": "CZCE",
+    "name": "staple_fiber",
+    "name_zh": "短纤",
+    "start_year": 2020,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
+  "SH": {
+    "exchange": "CZCE",
+    "name": "caustic_soda",
+    "name_zh": "烧碱",
+    "start_year": 2023,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 30.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.11,
+    "commission_rate": 1e-04
+  },
+  "PX": {
+    "exchange": "CZCE",
+    "name": "paraxylene",
+    "name_zh": "对二甲苯",
+    "start_year": 2023,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.13,
+    "commission_rate": 1e-04
+  },
+  "PR": {
+    "exchange": "CZCE",
+    "name": "bottle_grade_pet",
+    "name_zh": "瓶片",
+    "start_year": 2024,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 15.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.10,
+    "commission_rate": 5e-05
+  },
+  "PL": {
+    "exchange": "CZCE",
+    "name": "propylene",
+    "name_zh": "丙烯",
+    "start_year": 2025,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 20.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 3.0
+  },
+  "AP": {
+    "exchange": "CZCE",
+    "name": "apple",
+    "name_zh": "苹果",
+    "start_year": 2017,
+    "main_months": [
+      1,
+      5,
+      10
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.12,
+    "commission_per_lot": 5.0
+  },
+  "CJ": {
+    "exchange": "CZCE",
+    "name": "jujube",
+    "name_zh": "红枣",
+    "start_year": 2019,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.14,
+    "commission_per_lot": 3.0
+  },
+  "PK": {
+    "exchange": "CZCE",
+    "name": "peanut",
+    "name_zh": "花生",
+    "start_year": 2021,
+    "main_months": [
+      1,
+      4,
+      10
+    ],
+    "multiplier": 5.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
   "AG": {
     "exchange": "SHFE",
     "name": "silver",
@@ -220,6 +445,260 @@
     "margin_rate": 0.18,
     "commission_rate": 5e-05
   },
+  "PB": {
+    "exchange": "SHFE",
+    "name": "lead",
+    "name_zh": "沪铅",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 5.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.15,
+    "commission_rate": 4e-05
+  },
+  "NI": {
+    "exchange": "SHFE",
+    "name": "nickel",
+    "name_zh": "沪镍",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 1.0,
+    "tick_size": 10.0,
+    "margin_rate": 0.16,
+    "commission_per_lot": 3.0
+  },
+  "SN": {
+    "exchange": "SHFE",
+    "name": "tin",
+    "name_zh": "沪锡",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 1.0,
+    "tick_size": 10.0,
+    "margin_rate": 0.18,
+    "commission_per_lot": 3.0
+  },
+  "AO": {
+    "exchange": "SHFE",
+    "name": "alumina",
+    "name_zh": "氧化铝",
+    "start_year": 2023,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 20.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.14,
+    "commission_rate": 1e-04
+  },
+  "SS": {
+    "exchange": "SHFE",
+    "name": "stainless_steel",
+    "name_zh": "不锈钢",
+    "start_year": 2019,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 5.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.14,
+    "commission_per_lot": 2.0
+  },
+  "FU": {
+    "exchange": "SHFE",
+    "name": "fuel_oil",
+    "name_zh": "燃料油",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.24,
+    "commission_rate": 5e-05
+  },
+  "BR": {
+    "exchange": "SHFE",
+    "name": "butadiene_rubber",
+    "name_zh": "丁二烯橡胶",
+    "start_year": 2023,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 5.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.15,
+    "commission_rate": 2e-05
+  },
+  "SP": {
+    "exchange": "SHFE",
+    "name": "pulp",
+    "name_zh": "纸浆",
+    "start_year": 2018,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 2.0,
+    "margin_rate": 0.13,
+    "commission_rate": 2e-05
+  },
+  "SC": {
+    "exchange": "SHFE",
+    "name": "crude_oil",
+    "name_zh": "原油",
+    "start_year": 2018,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 1000.0,
+    "tick_size": 0.1,
+    "margin_rate": 0.24,
+    "commission_per_lot": 20.0
+  },
+  "NR": {
+    "exchange": "SHFE",
+    "name": "tsr20_rubber",
+    "name_zh": "20号胶",
+    "start_year": 2019,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 10.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.13,
+    "commission_rate": 2e-05
+  },
+  "LU": {
+    "exchange": "SHFE",
+    "name": "low_sulfur_fuel_oil",
+    "name_zh": "低硫燃料油",
+    "start_year": 2020,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.24,
+    "commission_rate": 1e-05
+  },
+  "EC": {
+    "exchange": "SHFE",
+    "name": "containerized_freight_europe",
+    "name_zh": "集运欧线",
+    "start_year": 2023,
+    "main_months": [
+      4,
+      6,
+      8,
+      10,
+      12
+    ],
+    "multiplier": 50.0,
+    "tick_size": 0.5,
+    "margin_rate": 0.21,
+    "commission_rate": 6e-04
+  },
   "C": {
     "exchange": "DCE",
     "name": "corn",
@@ -297,5 +776,260 @@
     "tick_size": 1.0,
     "margin_rate": 0.1,
     "commission_per_lot": 1.0
+  },
+  "A": {
+    "exchange": "DCE",
+    "name": "soybean_no1",
+    "name_zh": "豆一",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      3,
+      5,
+      7,
+      9,
+      11
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.0
+  },
+  "B": {
+    "exchange": "DCE",
+    "name": "soybean_no2",
+    "name_zh": "豆二",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      3,
+      5,
+      7,
+      9,
+      11
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 1.0
+  },
+  "M": {
+    "exchange": "DCE",
+    "name": "soybean_meal",
+    "name_zh": "豆粕",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 1.5
+  },
+  "Y": {
+    "exchange": "DCE",
+    "name": "soybean_oil",
+    "name_zh": "豆油",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 2.5
+  },
+  "P": {
+    "exchange": "DCE",
+    "name": "palm_olein",
+    "name_zh": "棕榈油",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.11,
+    "commission_per_lot": 2.5
+  },
+  "CS": {
+    "exchange": "DCE",
+    "name": "corn_starch",
+    "name_zh": "玉米淀粉",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      3,
+      5,
+      7,
+      9,
+      11
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.09,
+    "commission_per_lot": 1.5
+  },
+  "JD": {
+    "exchange": "DCE",
+    "name": "egg",
+    "name_zh": "鸡蛋",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_rate": 1.5e-04
+  },
+  "I": {
+    "exchange": "DCE",
+    "name": "iron_ore",
+    "name_zh": "铁矿石",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 100.0,
+    "tick_size": 0.5,
+    "margin_rate": 0.11,
+    "commission_rate": 1e-04
+  },
+  "J": {
+    "exchange": "DCE",
+    "name": "coke",
+    "name_zh": "焦炭",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 100.0,
+    "tick_size": 0.5,
+    "margin_rate": 0.17,
+    "commission_rate": 1.4e-04
+  },
+  "L": {
+    "exchange": "DCE",
+    "name": "lldpe",
+    "name_zh": "聚乙烯",
+    "start_year": 2015,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 5.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 1.0
+  },
+  "EG": {
+    "exchange": "DCE",
+    "name": "ethylene_glycol",
+    "name_zh": "乙二醇",
+    "start_year": 2018,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 10.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 3.0
+  },
+  "EB": {
+    "exchange": "DCE",
+    "name": "styrene",
+    "name_zh": "苯乙烯",
+    "start_year": 2019,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 5.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.11,
+    "commission_per_lot": 1.0
+  },
+  "PG": {
+    "exchange": "DCE",
+    "name": "lpg",
+    "name_zh": "液化石油气",
+    "start_year": 2020,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 20.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.15,
+    "commission_per_lot": 6.0
+  },
+  "BZ": {
+    "exchange": "DCE",
+    "name": "pure_benzene",
+    "name_zh": "纯苯",
+    "start_year": 2025,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 30.0,
+    "tick_size": 1.0,
+    "margin_rate": 0.10,
+    "commission_per_lot": 3.0
   }
 }
