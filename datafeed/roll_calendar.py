@@ -184,11 +184,16 @@ def build_date_contract_map(
     (``datafeed.products.roll_rule``) and decide which delivery month is
     active on each date.
 
-    If the target contract has no row on that date, the date is left
-    unmapped (not tradable). A warning is printed once per target expiry.
+    If the target main contract has no row on ``dt`` (for example right after
+    a product lists before its nearest cycle month exists, or on a dark day),
+    this falls back to the **next nearest available main contract** on that
+    date (``expiry[1] in main_months`` and ``expiry > target``). Only when no
+    such later main contract prints on ``dt`` is the date left unmapped (not
+    tradable), with a warning logged once per target expiry.
     Dates before ``listed_from`` (product listing) are skipped.
     """
     months = normalize_main_months(main_months)
+    months_set = set(months)
     lead = int(lead_months)
     if contracts_df.empty:
         raise ValueError("contracts_df is empty; cannot build a roll calendar")
@@ -203,38 +208,50 @@ def build_date_contract_map(
         pd.Timestamp(listed_from).normalize() if listed_from is not None else None
     )
 
-    dates_by_key: Dict[Tuple[Expiry, str], set] = {}
-    names_by_expiry: Dict[Expiry, list] = {}
+    avail_by_date: Dict[Hashable, Dict[Expiry, str]] = {}
     for expiry, code, dt in zip(df['expiry'], df['contract'], df['date']):
+        if expiry[1] not in months_set:
+            continue
         name = contract_feed_name(code, expiry, colliding)
-        dates_by_key.setdefault((expiry, name), set()).add(dt)
-        bucket = names_by_expiry.setdefault(expiry, [])
-        if name not in bucket:
-            bucket.append(name)
+        avail_by_date.setdefault(dt, {}).setdefault(expiry, name)
 
     mapping: Dict[Hashable, str] = {}
     warned_expiries = set()
+    fallback_logged = set()
 
     for dt in index:
         if listed is not None and dt < listed:
             continue
         expiry = target_expiry(dt, months, lead)
-        candidates = names_by_expiry.get(expiry, [])
+        day_map = avail_by_date.get(dt)
 
         code = None
-        for cand in candidates:
-            if dt in dates_by_key.get((expiry, cand), ()):
-                code = cand
-                break
+        chosen_expiry = None
+        if day_map:
+            if expiry in day_map:
+                chosen_expiry = expiry
+                code = day_map[expiry]
+            else:
+                later = [exp for exp in day_map if exp > expiry]
+                if later:
+                    chosen_expiry = min(later)
+                    code = day_map[chosen_expiry]
 
         if code is None:
             if warn and expiry not in warned_expiries:
                 logger.warning(
-                    "%s: no print for %s-%02d, skipping session",
+                    "%s: no print for %s-%02d or any later main contract, skipping session",
                     dt.date(), expiry[0], expiry[1],
                 )
                 warned_expiries.add(expiry)
             continue
+
+        if chosen_expiry != expiry and warn and (expiry, chosen_expiry) not in fallback_logged:
+            logger.info(
+                "%s: no print for %s-%02d, mapped to next main contract %s (%s-%02d)",
+                dt.date(), expiry[0], expiry[1], code, chosen_expiry[0], chosen_expiry[1],
+            )
+            fallback_logged.add((expiry, chosen_expiry))
 
         mapping[dt] = code
 

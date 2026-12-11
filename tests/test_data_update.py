@@ -102,6 +102,34 @@ def test_a_missing_price_is_excluded():
     assert weighted.loc[0, 'oi'] == 300
 
 
+@pytest.mark.parametrize('bad_ohlc', [
+    (2282, 2282, 2282, 2020, 2020),   # close < low (SHFE expiring contract pattern)
+    (3180, 3180, 3180, 3450, 3450),   # close > high
+    (120, 110, 90, 105, 104),         # open > high
+    (80, 110, 90, 105, 104),          # open < low
+    (100, 95, 105, 100, 100),         # high < low
+])
+def test_inconsistent_ohlc_row_is_excluded(bad_ohlc):
+    o, h, l, c, s = bad_ohlc
+    weighted = _build_weighted(_bars([
+        ('2026-01-05', 'LU2109', 3400, 3500, 3380, 3460, 3450, 60_000, 20_000),
+        ('2026-01-05', 'LU2108', o, h, l, c, s, 4_000, 5),
+    ]))
+    row = weighted.loc[0]
+    assert row['oi'] == 60_000
+    assert row['open'] == pytest.approx(3400)
+    assert row['high'] == pytest.approx(3500)
+    assert row['low'] == pytest.approx(3380)
+    assert row['close'] == pytest.approx(3460)
+
+
+def test_a_day_with_only_inconsistent_ohlc_is_an_error():
+    with pytest.raises(ValueError, match='No rows left'):
+        _build_weighted(_bars([
+            ('2026-01-05', 'LU2108', 3180, 3180, 3180, 3450, 3450, 4_000, 5),
+        ]))
+
+
 def test_a_day_with_nothing_usable_is_an_error():
     with pytest.raises(ValueError, match='No rows left'):
         _build_weighted(_bars([

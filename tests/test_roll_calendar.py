@@ -94,3 +94,38 @@ def test_large_lead_months_beyond_two_years_still_finds_target():
     assert target_expiry('2025-01-15', (1, 5, 9), lead_months=24) == (2027, 5)
     assert target_expiry('2025-01-15', (1, 5, 9), lead_months=36) == (2028, 5)
 
+
+def test_build_map_falls_back_to_next_nearest_main_contract():
+    """When the target main contract has no print on a date, fall back to the
+    next nearest available main-month contract, ignoring non-main months and
+    earlier already-rolled contracts."""
+    dates = pd.to_datetime(['2025-02-10'])
+    # target for 2025-02-10 with (1, 5, 9) lead=1 is (2025, 5), which is missing.
+    # SA2501 is past its roll date, SA2507 is non-main, SA2509 & SA2601 are later main months.
+    raw = _contracts(['SA2501', 'SA2503', 'SA2507', 'SA2601', 'SA2509'], dates)
+    mapping = build_date_contract_map(dates, raw, main_months=(1, 5, 9), lead_months=1)
+    assert mapping[pd.Timestamp('2025-02-10')] == 'SA2509'
+
+
+def test_build_map_falls_back_across_multiple_missing_months_after_listing():
+    """New products often list their first contract several months ahead
+    (e.g. BZ listed 2025-07-08 with BZ2603 as its earliest contract)."""
+    dates = pd.to_datetime(['2025-07-08', '2025-12-31'])
+    raw = _contracts(['BZ2603', 'BZ2604', 'BZ2605'], dates)
+    mapping = build_date_contract_map(
+        dates, raw, main_months=tuple(range(1, 13)), lead_months=1,
+    )
+    assert mapping[pd.Timestamp('2025-07-08')] == 'BZ2603'
+    assert mapping[pd.Timestamp('2025-12-31')] == 'BZ2603'
+
+
+def test_build_map_never_falls_back_to_expired_or_past_roll_contract():
+    """If neither the target nor any later main contract prints, stay unmapped
+    rather than rolling backward into a contract past its roll date."""
+    dates = pd.to_datetime(['2025-04-02'])
+    # target for 2025-04-02 with (1, 5, 9) is (2025, 9); SA2505 already passed its roll date.
+    raw = _contracts(['SA2505', 'SA2507'], dates)
+    mapping = build_date_contract_map(dates, raw, main_months=(1, 5, 9), lead_months=1)
+    assert pd.Timestamp('2025-04-02') not in mapping
+
+

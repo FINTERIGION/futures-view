@@ -38,13 +38,15 @@ _WEIGHTED_PRICE_COLS = ['open', 'high', 'low', 'close', 'settle']
 def _build_weighted(df: pd.DataFrame) -> pd.DataFrame:
     """OI-weight every contract's bar into one daily series per product.
 
-    A contract row only contributes if *all five* prices are real. Expiring
-    contracts routinely print ``open = high = low = 0`` on a day they still
-    carry open interest and a trade or two, and every exchange here does it.
-    Weighting those in drags the day's open/high/low toward zero while its
-    close stays honest, which produced OHLC bars that contradicted themselves
-    (``close > high``) -- and silently understated ATR and any high/low stop
-    built on them.
+    A contract row only contributes if *all five* prices are real and its OHLC
+    bar is internally consistent (``low <= min(open, close)`` and
+    ``high >= max(open, close)``). Expiring contracts routinely print
+    ``open = high = low = 0`` on a day they still carry open interest and a
+    trade or two, and exchanges occasionally publish settlement-day rows where
+    ``open = high = low`` while ``close`` sits outside ``[low, high]``.
+    Weighting either kind in distorts the day's OHLC -- dragging open/high/low
+    toward zero or corrupting the bar range -- and silently skews ATR and
+    high/low stops built on them.
 
     Dropping the whole row rather than masking per column is deliberate: it
     keeps all five prices weighted by the same open interest, so the day's
@@ -61,7 +63,20 @@ def _build_weighted(df: pd.DataFrame) -> pd.DataFrame:
             'dropped %d traded contract-day row(s) with a non-positive price '
             'from the OI-weighted series.', dropped,
         )
-    work = work[live & priced].copy()
+    valid_ohlc = (
+        (work['high'] >= work['open'])
+        & (work['high'] >= work['close'])
+        & (work['low'] <= work['open'])
+        & (work['low'] <= work['close'])
+        & (work['high'] >= work['low'])
+    )
+    dropped_ohlc = int((live & priced & ~valid_ohlc).sum())
+    if dropped_ohlc:
+        logger.info(
+            'dropped %d traded contract-day row(s) with inconsistent OHLC '
+            'from the OI-weighted series.', dropped_ohlc,
+        )
+    work = work[live & priced & valid_ohlc].copy()
     if work.empty:
         raise ValueError('No rows left to build the OI-weighted series')
 
