@@ -1,6 +1,5 @@
 import type { EChartsOption } from 'echarts'
 import type { Bar, IndicatorInfo, IndicatorValues, RollPoint } from '../api/types'
-import { CANDLE } from '../theme/palette'
 import { nearestCategory } from './align'
 import { lineDash, resolveBarColors, resolveColor } from './indicatorColor'
 import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
@@ -52,17 +51,29 @@ interface TooltipParam {
   axisValueLabel?: string
 }
 
-const dayBarStyle = (b: Bar) => ({
-  color: (b.close ?? 0) >= (b.open ?? 0) ? CANDLE.up : CANDLE.down,
+const dayBarStyle = (b: Bar, candle: { up: string; down: string }) => ({
+  color: (b.close ?? 0) >= (b.open ?? 0) ? candle.up : candle.down,
   opacity: 0.48,
 })
 
 const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ESCAPES[c])
 
+function seriesLabel(indicatorLabel: string, outputLabel: string): string {
+  const ind = indicatorLabel.trim()
+  const out = outputLabel.trim()
+  if (!out) return ind
+  const lowerInd = ind.toLowerCase()
+  const lowerOut = out.toLowerCase()
+  if (lowerOut === lowerInd || lowerOut.startsWith(`${lowerInd}(`) || lowerOut.startsWith(`${lowerInd} `)) {
+    return out
+  }
+  return `${ind} ${out}`
+}
+
 export function superChartOption(input: SuperChartInput): EChartsOption {
   const { dark, bars } = input
-  const { ink } = chartTokens(dark)
+  const { candle, ink } = chartTokens(dark)
   const labels = {
     open: input.labels?.open ?? 'open',
     close: input.labels?.close ?? 'close',
@@ -86,7 +97,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
   const ohlc = bars.map((b) => [b.open, b.close, b.low, b.high])
   const volumes = bars.map((b) => ({
     value: b.volume,
-    itemStyle: dayBarStyle(b),
+    itemStyle: dayBarStyle(b, candle),
   }))
 
   // Roll boundaries: prefer explicit roll calendar when provided (weighted series),
@@ -123,9 +134,9 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
 
   const LEFT = 58
   const RIGHT = 18
-  const TOP = 2.5
-  const BOTTOM = 10.5
-  const GAP = 2.2
+  const TOP = 3
+  const BOTTOM = 14.5
+  const GAP = allPanes.length <= 3 ? 5.2 : 4.2
   const totalWeight = allPanes.reduce((s, p) => s + paneWeight(p), 0)
   const usable = 100 - TOP - BOTTOM - GAP * (allPanes.length - 1)
   let cursor = TOP
@@ -139,9 +150,22 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
   const grid = allPanes.map((_, i) => ({ left: LEFT, right: RIGHT, containLabel: false, ...rects[i] }))
   const xAxisIndexAll = allPanes.map((_, i) => i)
 
-  const xAxis = allPanes.map((_, i) =>
-    categoryAxis(dark, dates, { gridIndex: i, axisLabel: { show: i === allPanes.length - 1 } }),
-  )
+  const xAxis = allPanes.map((_, i) => {
+    const isBottom = i === allPanes.length - 1
+    return categoryAxis(dark, dates, {
+      gridIndex: i,
+      axisLabel: {
+        show: isBottom,
+        margin: 6,
+        alignMinLabel: 'left',
+        alignMaxLabel: 'right',
+        hideOverlap: true,
+      },
+      axisPointer: {
+        label: { show: isBottom },
+      },
+    })
+  })
 
   const yAxis = allPanes.map((pane, i) => {
     if (pane === 'price') {
@@ -189,7 +213,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
     layer.info.outputs.map((out) => {
       const fallbackIndex = colorCursor++
       const data = layer.values ? alignToBars(layer.values, out.key) : dates.map(() => null)
-      const name = `${layer.info.label} ${out.label}`
+      const name = seriesLabel(layer.info.label, out.label)
       const shared = {
         name,
         xAxisIndex: axisIndex,
@@ -207,7 +231,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
             ...shared,
             type: 'bar',
             barMaxWidth: 6,
-            data: data.map((v, i) => ({ value: v, itemStyle: dayBarStyle(bars[i]) })),
+            data: data.map((v, i) => ({ value: v, itemStyle: dayBarStyle(bars[i], candle) })),
           }
         }
         const [up, down] = resolveBarColors(out.color, dark, fallbackIndex)
@@ -241,7 +265,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         xAxisIndex: i,
         yAxisIndex: i,
         data: ohlc,
-        itemStyle: { color: CANDLE.up, color0: CANDLE.down, borderColor: CANDLE.up, borderColor0: CANDLE.down },
+        itemStyle: { color: candle.up, color0: candle.down, borderColor: candle.up, borderColor0: candle.down },
         markPoint:
           buys.length || sells.length
             ? {
@@ -253,7 +277,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
                     symbol: 'triangle',
                     symbolRotate: 0,
                     symbolOffset: [0, 8],
-                    itemStyle: { color: CANDLE.up },
+                    itemStyle: { color: candle.up },
                     label: { show: false },
                   })),
                   ...sells.map((d) => ({
@@ -262,7 +286,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
                     symbol: 'triangle',
                     symbolRotate: 180,
                     symbolOffset: [0, -8],
-                    itemStyle: { color: CANDLE.down },
+                    itemStyle: { color: candle.down },
                     label: { show: false },
                   })),
                 ],
@@ -281,7 +305,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
           windowStart && windowEnd
             ? {
                 silent: true,
-                itemStyle: { color: dark ? 'rgba(96,165,250,0.08)' : 'rgba(37,99,235,0.06)' },
+                itemStyle: { color: dark ? 'rgba(96, 165, 250, 0.045)' : 'rgba(37, 99, 235, 0.055)' },
                 data: [[{ xAxis: windowStart }, { xAxis: windowEnd }]],
               }
             : undefined,
@@ -327,12 +351,14 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
     if (!pane.startsWith('ind:')) return []
     const { info, params } = layerByKey.get(pane.slice(4))!
     const args = Object.values(params ?? info.params)
+    const topPct = Math.max(0, parseFloat(rects[i].top) - 3.6)
     return [
       {
         text: args.length ? `${info.label}(${args.join(', ')})` : info.label,
-        top: rects[i].top,
-        left: LEFT + 4,
-        textStyle: { color: ink.secondary, fontSize: 11, fontWeight: 'normal' as const },
+        top: `${topPct}%`,
+        left: LEFT + 2,
+        padding: 0,
+        textStyle: { color: ink.secondary, fontSize: 10.5, fontWeight: 'normal' as const },
       },
     ]
   })
@@ -364,10 +390,10 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         if (typeof b.close === 'number' && typeof refClose === 'number' && refClose > 0) {
           const pct = ((b.close - refClose) / refClose) * 100
           const sign = pct > 0 ? '+' : ''
-          const pctColor = pct >= 0 ? CANDLE.up : CANDLE.down
+          const pctColor = pct >= 0 ? candle.up : candle.down
           headerExtra += `<span style="float:right;margin-left:14px;font-weight:600;color:${pctColor};font-variant-numeric:tabular-nums">${sign}${pct.toFixed(2)}%</span>`
         }
-        const dot = subDot((b.close ?? 0) >= (b.open ?? 0) ? CANDLE.up : CANDLE.down)
+        const dot = subDot((b.close ?? 0) >= (b.open ?? 0) ? candle.up : candle.down)
         const cells: [string, number | null][] = [
           [labels.open, b.open],
           [labels.close, b.close],

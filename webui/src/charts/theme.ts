@@ -1,11 +1,12 @@
 import type { EChartsOption } from 'echarts'
-import { CATEGORICAL_DARK, CATEGORICAL_LIGHT, CHART_SURFACE, INK } from '../theme/palette'
+import { CANDLE, CANDLE_DARK, CATEGORICAL_DARK, CATEGORICAL_LIGHT, CHART_SURFACE, INK } from '../theme/palette'
 
 export function chartTokens(dark: boolean) {
   const ink = dark ? INK.dark : INK.light
   return {
     surface: dark ? CHART_SURFACE.dark : CHART_SURFACE.light,
     categorical: dark ? CATEGORICAL_DARK : CATEGORICAL_LIGHT,
+    candle: dark ? CANDLE_DARK : CANDLE,
     ink,
   }
 }
@@ -17,12 +18,12 @@ export function sliderZoomStyle(dark: boolean) {
     height: 14,
     bottom: 4,
     borderColor: 'transparent',
-    backgroundColor: dark ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 23, 42, 0.03)',
+    backgroundColor: dark ? 'rgba(255, 255, 255, 0.035)' : 'rgba(0, 0, 0, 0.03)',
     fillerColor: dark ? 'rgba(96, 165, 250, 0.16)' : 'rgba(37, 99, 235, 0.11)',
     handleSize: '72%',
     handleStyle: {
-      color: dark ? '#2a313f' : '#ffffff',
-      borderColor: ink.axis,
+      color: dark ? '#343434' : '#ffffff',
+      borderColor: dark ? 'rgba(255, 255, 255, 0.24)' : ink.axis,
       borderWidth: 1,
     },
     moveHandleSize: 0,
@@ -43,6 +44,8 @@ export function baseOption(dark: boolean): EChartsOption {
   const { categorical, ink } = chartTokens(dark)
   return {
     backgroundColor: 'transparent',
+    animationDuration: 220,
+    animationDurationUpdate: 160,
     color: categorical,
     textStyle: { color: ink.secondary, fontFamily: 'inherit' },
     grid: { left: 56, right: 20, top: 24, bottom: 40, containLabel: true },
@@ -56,13 +59,15 @@ export function baseOption(dark: boolean): EChartsOption {
       itemHeight: 8,
     },
     tooltip: {
-      backgroundColor: dark ? 'rgba(23, 27, 34, 0.96)' : 'rgba(255, 255, 255, 0.97)',
+      confine: true,
+      backgroundColor: dark ? 'rgba(33, 33, 33, 0.96)' : 'rgba(255, 255, 255, 0.97)',
       borderColor: ink.axis,
       borderWidth: 1,
       padding: [8, 10],
       textStyle: { color: ink.primary, fontSize: 12 },
-      extraCssText:
-        'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); border-radius: 8px; backdrop-filter: blur(6px);',
+      extraCssText: dark
+        ? 'box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45); border-radius: 8px; backdrop-filter: blur(6px);'
+        : 'box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18); border-radius: 8px; backdrop-filter: blur(6px);',
     },
   }
 }

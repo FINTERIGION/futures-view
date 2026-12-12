@@ -1,6 +1,6 @@
 import * as echarts from 'echarts/core'
 import type { EChartsOption } from 'echarts'
-import { BarChart, CandlestickChart, LineChart, ScatterChart } from 'echarts/charts'
+import { BarChart, CandlestickChart, LineChart } from 'echarts/charts'
 import {
   DataZoomComponent,
   GridComponent,
@@ -19,7 +19,6 @@ echarts.use([
   BarChart,
   CandlestickChart,
   LineChart,
-  ScatterChart,
   DataZoomComponent,
   GridComponent,
   LegendComponent,
@@ -64,6 +63,7 @@ export function EChart({
   const ref = useRef<HTMLDivElement>(null)
   const chartRef = useRef<echarts.ECharts | null>(null)
   const dark = useIsDarkMode()
+  const prevDarkRef = useRef(dark)
   const zoomRef = useRef<{ start: number; end: number; len: number } | null>(null)
   const optionRef = useRef(option)
   const lastZoomSeqRef = useRef<number>(0)
@@ -89,14 +89,15 @@ export function EChart({
       chart.dispose()
       chartRef.current = null
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dark])
+  }, [])
 
   useEffect(() => {
     const chart = chartRef.current
     if (!chart) return
     optionRef.current = option
-    chart.setOption(option, { notMerge: true })
+    const themeChanged = prevDarkRef.current !== dark
+    prevDarkRef.current = dark
+    chart.setOption(themeChanged ? { ...option, animation: false } : option, { notMerge: true })
     if (preserveDataZoom) {
       const len = categoryLength(option)
       const saved = zoomRef.current
@@ -118,7 +119,7 @@ export function EChart({
     const end = Math.max(start, Math.min(100, zoomCommand.end))
     zoomRef.current = { start, end, len }
     chart.dispatchAction({ type: 'dataZoom', start, end })
-  }, [zoomCommand, option, dark])
+  }, [zoomCommand, option])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -131,7 +132,7 @@ export function EChart({
     return () => {
       chart.off('datazoom', onZoom)
     }
-  }, [preserveDataZoom, dark])
+  }, [preserveDataZoom])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -145,7 +146,7 @@ export function EChart({
         chart.off(name, handler)
       }
     }
-  }, [onEvents, dark])
+  }, [onEvents])
 
   return <div ref={ref} className={className} style={{ width: '100%', height }} />
 }

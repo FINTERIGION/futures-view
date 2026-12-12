@@ -1,5 +1,4 @@
-import type { IndicatorOutput } from '../api/types'
-import { CANDLE } from '../theme/palette'
+import type { IndicatorInfo, IndicatorOutput } from '../api/types'
 import { chartTokens } from './theme'
 
 /**
@@ -35,7 +34,7 @@ export function resolveColor(
   dark: boolean,
   fallbackIndex: number,
 ): string {
-  const { categorical, ink } = chartTokens(dark)
+  const { categorical, candle, ink } = chartTokens(dark)
   const slot = (i: number) => categorical[((i % categorical.length) + categorical.length) % categorical.length]
 
   if (Array.isArray(decl)) return resolveColor(decl[0] ?? null, dark, fallbackIndex)
@@ -43,8 +42,8 @@ export function resolveColor(
   if (typeof decl === 'string') {
     if (decl.startsWith('#')) return decl
     const tokens: Record<string, string> = {
-      up: CANDLE.up,
-      down: CANDLE.down,
+      up: candle.up,
+      down: candle.down,
       muted: ink.muted,
       axis: ink.axis,
     }
@@ -77,4 +76,46 @@ export function resolveBarColors(
 /** ECharts `lineStyle.type` for a declared style. */
 export function lineDash(style: IndicatorOutput['style']): 'solid' | 'dashed' | 'dotted' {
   return style === 'dashed' || style === 'dotted' ? style : 'solid'
+}
+
+/**
+ * Resolve swatch colours for each active indicator chip in the exact same
+ * render order (`main` overlays first, then `sub` panes) and fallback cursor
+ * order that `superChartOption` uses when drawing series.
+ */
+export function indicatorChipColors(indicators: IndicatorInfo[], dark: boolean): Map<string, string[]> {
+  const { candle } = chartTokens(dark)
+  const ordered = [
+    ...indicators.filter((info) => info.pane === 'main'),
+    ...indicators.filter((info) => info.pane !== 'main'),
+  ]
+  const map = new Map<string, string[]>()
+  let colorCursor = 0
+
+  for (const info of ordered) {
+    const swatches: string[] = []
+    const pushUnique = (hex: string) => {
+      if (!swatches.includes(hex)) swatches.push(hex)
+    }
+
+    for (const out of info.outputs) {
+      const fallbackIndex = colorCursor++
+      if (out.kind === 'bar') {
+        if (out.color === 'candle') {
+          pushUnique(candle.up)
+          pushUnique(candle.down)
+        } else {
+          const [up, down] = resolveBarColors(out.color, dark, fallbackIndex)
+          pushUnique(up)
+          pushUnique(down)
+        }
+      } else {
+        pushUnique(resolveColor(out.color, dark, fallbackIndex))
+      }
+    }
+
+    map.set(info.key, swatches.slice(0, 3))
+  }
+
+  return map
 }

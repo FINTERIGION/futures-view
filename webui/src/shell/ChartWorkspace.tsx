@@ -1,20 +1,23 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { productsApi } from '../api/endpoints'
-import { AccessDrawer } from '../auth/AccessDrawer'
 import { SuperChart } from '../chart/SuperChart'
 import { Icon } from '../components/Icon'
 import { useToast } from '../components/toastStore'
-import { AlertNotifyModal } from '../panels/AlertNotifyModal'
-import { ProductDrawer } from '../products/ProductDrawer'
 import { BottomDrawer } from './BottomDrawer'
 import { useJobLifecycle, useJobs } from './jobsStore'
-import { ShortcutsSheet } from './ShortcutsSheet'
 import { SymbolSidebar } from './SymbolSidebar'
 import { useHotkeys } from './useHotkeys'
 import { useWorkspace } from './workspaceStore'
 import { WorkspaceTopBar } from './WorkspaceTopBar'
+
+const AccessDrawer = lazy(() => import('../auth/AccessDrawer').then((m) => ({ default: m.AccessDrawer })))
+const AlertNotifyModal = lazy(() =>
+  import('../panels/AlertNotifyModal').then((m) => ({ default: m.AlertNotifyModal })),
+)
+const ProductDrawer = lazy(() => import('../products/ProductDrawer').then((m) => ({ default: m.ProductDrawer })))
+const ShortcutsSheet = lazy(() => import('./ShortcutsSheet').then((m) => ({ default: m.ShortcutsSheet })))
 
 function CollapsedSidebarRail({ onExpand, universeCount }: { onExpand: () => void; universeCount: number }) {
   const { t } = useTranslation()
@@ -58,6 +61,8 @@ export function ChartWorkspace() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
   const [accessOpen, setAccessOpen] = useState(false)
   const [notifyOpen, setNotifyOpen] = useState(false)
+  const [notifyEverOpened, setNotifyEverOpened] = useState(false)
+  const mountNotify = notifyOpen || notifyEverOpened || Boolean(jobs.dispatch.state)
   const isZh = i18n.resolvedLanguage === 'zh'
   const chartedProduct = products?.find((p) => p.code === chartSymbol)
   const productName = chartedProduct ? (isZh ? chartedProduct.name_zh : chartedProduct.name) : undefined
@@ -150,7 +155,10 @@ export function ChartWorkspace() {
       <WorkspaceTopBar
         productName={productName}
         onFocusSearch={focusProductSearch}
-        onShowNotify={() => setNotifyOpen(true)}
+        onShowNotify={() => {
+          setNotifyEverOpened(true)
+          setNotifyOpen(true)
+        }}
         onShowShortcuts={() => setShortcutsOpen(true)}
         onShowAccess={() => setAccessOpen(true)}
       />
@@ -171,12 +179,14 @@ export function ChartWorkspace() {
         )}
         <BottomDrawer />
       </div>
-      {editingProduct !== null && (
-        <ProductDrawer code={editingProduct === 'new' ? null : editingProduct} onClose={() => setEditingProduct(null)} />
-      )}
-      <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-      <AccessDrawer open={accessOpen} onClose={() => setAccessOpen(false)} />
-      <AlertNotifyModal open={notifyOpen} onClose={() => setNotifyOpen(false)} />
+      <Suspense fallback={null}>
+        {editingProduct !== null && (
+          <ProductDrawer code={editingProduct === 'new' ? null : editingProduct} onClose={() => setEditingProduct(null)} />
+        )}
+        {shortcutsOpen && <ShortcutsSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />}
+        {accessOpen && <AccessDrawer open={accessOpen} onClose={() => setAccessOpen(false)} />}
+        {mountNotify && <AlertNotifyModal open={notifyOpen} onClose={() => setNotifyOpen(false)} />}
+      </Suspense>
     </div>
   )
 }

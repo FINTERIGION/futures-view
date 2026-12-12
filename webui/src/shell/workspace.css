@@ -186,15 +186,42 @@ body.drawer-resizing .workspace {
   border-right: 1px solid var(--border);
 }
 
+.chart-header-wrap {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
 .chart-toolbar {
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  flex-wrap: wrap;
+  gap: 6px var(--sp-2);
   min-height: 38px;
   padding: 5px var(--sp-3);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
+}
+
+.chart-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border);
+  flex: 0 0 auto;
+}
+
+.chart-range-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.chart-range-pills .range-pill:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 /* Contract series selector (Weighted / Main / 01 / 05 / 09 ...) */
@@ -205,7 +232,7 @@ body.drawer-resizing .workspace {
   padding: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: var(--segmented-bg);
   flex: 0 0 auto;
 }
 
@@ -233,10 +260,10 @@ body.drawer-resizing .workspace {
 }
 
 .series-btn.active {
-  background: var(--surface);
+  background: var(--segmented-active);
   color: var(--text);
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 .series-more {
@@ -296,31 +323,73 @@ body.drawer-resizing .workspace {
   font-weight: 600;
 }
 
-/* Latest daily bar HUD strip */
-.chart-hud {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding-left: 4px;
+/* Crosshair-linked OHLCV HUD strip */
+.chart-hud-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-height: 26px;
+  padding: 3px var(--sp-3);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
   font-size: var(--fs-xs);
+  line-height: 18px;
   color: var(--text-muted);
   overflow: hidden;
+  white-space: nowrap;
 }
 
 .chart-hud-contract {
   font-family: var(--mono);
   font-weight: 600;
   color: var(--text-muted);
-  padding: 1px 6px;
+  padding: 0 5px;
+  line-height: 16px;
   border-radius: 4px;
   background: var(--surface-2);
   border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+
+.chart-hud-date {
+  font-family: var(--mono);
+  color: var(--text-faint);
+  flex: 0 0 auto;
+  transition: color var(--dur-1) var(--ease);
+}
+
+.chart-hud-bar.is-hovering .chart-hud-date {
+  color: var(--accent-text);
+  font-weight: 500;
+}
+
+.chart-hud-ohlcv {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chart-hud-pair {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.chart-hud-k {
+  color: var(--text-faint);
+}
+
+.chart-hud-v {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .chart-hud-price {
   font-family: var(--mono);
-  font-size: var(--fs-sm);
   font-weight: 650;
   color: var(--text);
 }
@@ -332,11 +401,6 @@ body.drawer-resizing .workspace {
 
 .chart-hud-change.is-up { color: var(--up); }
 .chart-hud-change.is-down { color: var(--down); }
-
-.chart-hud-date {
-  font-family: var(--mono);
-  color: var(--text-faint);
-}
 
 /* Active indicator quick chips on chart toolbar */
 .chart-ind-chips {
@@ -350,7 +414,7 @@ body.drawer-resizing .workspace {
 .chart-ind-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   height: 22px;
   padding: 0 7px;
   border: 1px solid var(--border);
@@ -367,6 +431,20 @@ body.drawer-resizing .workspace {
   border-color: var(--border-strong);
   color: var(--text);
   background: var(--surface-3);
+}
+
+.chart-ind-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+}
+
+.chart-ind-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 auto;
 }
 
 /* Active backtest overlay pill */
@@ -958,7 +1036,7 @@ body.drawer-resizing .workspace {
 }
 
 .product-row.is-charted .row-actions {
-  background: linear-gradient(90deg, transparent, var(--surface) 22%);
+  background: linear-gradient(90deg, transparent, var(--surface-accent) 22%);
 }
 
 .product-row:hover .product-row-meta,
@@ -1384,7 +1462,7 @@ button.universe-chip:hover {
 
 @media (max-width: 900px) {
   .workspace {
-    grid-template-columns: 1fr;
+    grid-template-columns: 1fr 42px;
     grid-template-rows: 1fr min(var(--drawer-h, 360px), 55vh);
   }
 
@@ -1394,7 +1472,7 @@ button.universe-chip:hover {
     display: block;
     padding: 0;
     border: none;
-    background: rgba(9, 11, 16, 0.45);
+    background: var(--backdrop);
     backdrop-filter: blur(2px);
     z-index: var(--z-backdrop);
     cursor: default;
@@ -1410,16 +1488,6 @@ button.universe-chip:hover {
     grid-row: unset;
     z-index: var(--z-modal);
     box-shadow: var(--shadow-lg);
-  }
-
-  .sidebar-rail {
-    position: fixed;
-    top: 44px;
-    right: 0;
-    bottom: 0;
-    grid-column: unset;
-    grid-row: unset;
-    z-index: var(--z-pop);
   }
 
   .product-row .product-row-meta {
@@ -1440,8 +1508,7 @@ button.universe-chip:hover {
     grid-column: 1;
   }
 
-  .chart-hud-date,
-  .chart-ind-chips {
+  .chart-toolbar-sep {
     display: none;
   }
 
@@ -1503,7 +1570,7 @@ button.universe-chip:hover {
 
   .brand-name,
   .topbar-divider,
-  .chart-hud {
+  .chart-hud-vol {
     display: none;
   }
 

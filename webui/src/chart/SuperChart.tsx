@@ -18,8 +18,26 @@ import { useToast } from '../components/toastStore'
 import { useJobSlot } from '../shell/jobsStore'
 import { useWorkspace } from '../shell/workspaceStore'
 import { useIsDarkMode } from '../theme/useIsDarkMode'
-import { ChartToolbar } from './ChartToolbar'
+import { ChartToolbar, type ChartRangeKey } from './ChartToolbar'
 import { activeOverrides } from './indicatorParams'
+
+const RANGE_MONTHS: Record<Exclude<ChartRangeKey, 'all'>, number> = {
+  '3m': 3,
+  '6m': 6,
+  '1y': 12,
+  '3y': 36,
+}
+
+function subtractMonths(isoDate: string, months: number): string {
+  const [y, m, d] = isoDate.split('-').map(Number)
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) return isoDate
+  const totalMonths = y * 12 + (m - 1) - months
+  const targetYear = Math.floor(totalMonths / 12)
+  const targetMonth = ((totalMonths % 12) + 12) % 12
+  const maxDay = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate()
+  const targetDay = Math.min(d, maxDay)
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`
+}
 
 function combineIndicatorQueries(results: Array<{ data: IndicatorValues | undefined; error: Error | null }>) {
   return results.map((r) => ({ data: r.data, error: r.error }))
@@ -58,9 +76,13 @@ export function SuperChart() {
   } = useWorkspace()
 
   const [zoomCommand, setZoomCommand] = useState<ZoomCommand | null>(null)
+  const [activeRange, setActiveRange] = useState<ChartRangeKey | null>('all')
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const [downloading, setDownloading] = useState(false)
   const zoomSeqRef = useRef(0)
   const appliedFocusSeqRef = useRef(0)
+  const barsLenRef = useRef(0)
+  const lastProgrammaticZoomRef = useRef<{ start: number; end: number } | null>(null)
 
   const { data: products } = useQuery({ queryKey: ['products'], queryFn: productsApi.list })
   const chartedProduct = useMemo(
@@ -177,6 +199,27 @@ export function SuperChart() {
   const roll = chartSeries === 'weighted' ? rollData?.roll : undefined
   const signals = price?.signals
 
+  barsLenRef.current = bars?.length ?? 0
+
+  useEffect(() => {
+    setHoveredIndex(null)
+    setActiveRange('all')
+    lastProgrammaticZoomRef.current = null
+  }, [chartSymbol, chartSeries])
+
+  const rollByDate = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const pt of roll ?? []) map.set(pt.date, pt.contract)
+    return map
+  }, [roll])
+
+  const dispatchZoom = useCallback((range: { start: number; end: number }, preset: ChartRangeKey | null) => {
+    lastProgrammaticZoomRef.current = range
+    setActiveRange(preset)
+    zoomSeqRef.current += 1
+    setZoomCommand({ ...range, seq: zoomSeqRef.current })
+  }, [])
+
   const tooltipLabels: ChartTooltipLabels = useMemo(
     () => ({
       open: t('workspace.chartOpen'),
@@ -220,9 +263,8 @@ export function SuperChart() {
     )
     if (!range) return
     appliedFocusSeqRef.current = chartFocus.seq
-    zoomSeqRef.current += 1
-    setZoomCommand({ ...range, seq: zoomSeqRef.current })
-  }, [chartFocus, bars, barsData?.symbol])
+    dispatchZoom(range, null)
+  }, [chartFocus, bars, barsData?.symbol, dispatchZoom])
 
   const focusRunWindow = useCallback(() => {
     if (!bars || bars.length === 0 || !runWindow) return
@@ -233,9 +275,57 @@ export function SuperChart() {
       10,
     )
     if (!range) return
-    zoomSeqRef.current += 1
-    setZoomCommand({ ...range, seq: zoomSeqRef.current })
-  }, [bars, runWindow])
+    dispatchZoom(range, null)
+  }, [bars, runWindow, dispatchZoom])
+
+  const selectRange = useCallback(
+    (key: ChartRangeKey) => {
+      if (!bars || bars.length === 0) return
+      if (key === 'all') {
+        dispatchZoom({ start: 0, end: 100 }, 'all')
+        return
+      }
+      const endDate = bars[bars.length - 1].date
+      const startDate = subtractMonths(endDate, RANGE_MONTHS[key])
+      const range = dateWindowToPercent(
+        bars.map((b) => b.date),
+        startDate,
+        endDate,
+        0,
+      )
+      if (!range) return
+      dispatchZoom({ start: range.start, end: 100 }, key)
+    },
+    [bars, dispatchZoom],
+  )
+
+  const chartEvents = useMemo(
+    () => ({
+      updateAxisPointer: (raw: unknown) => {
+        const info = (raw as { axesInfo?: Array<{ axisDim?: string; value?: unknown }> })?.axesInfo
+        const xAxis = info?.find((a) => a.axisDim === 'x')
+        const idx = typeof xAxis?.value === 'number' ? Math.round(xAxis.value) : null
+        if (idx !== null && idx >= 0 && idx < barsLenRef.current) {
+          setHoveredIndex((prev) => (prev === idx ? prev : idx))
+        }
+      },
+      globalout: () => {
+        setHoveredIndex((prev) => (prev === null ? prev : null))
+      },
+      datazoom: (raw: unknown) => {
+        const ev = raw as { start?: number; end?: number; batch?: Array<{ start?: number; end?: number }> }
+        const z = ev.batch?.[0] ?? ev
+        if (typeof z.start !== 'number' || typeof z.end !== 'number') return
+        const prog = lastProgrammaticZoomRef.current
+        if (prog && Math.abs(z.start - prog.start) < 0.8 && Math.abs(z.end - prog.end) < 0.8) {
+          return
+        }
+        lastProgrammaticZoomRef.current = null
+        setActiveRange(z.start <= 0.1 && z.end >= 99.9 ? 'all' : null)
+      },
+    }),
+    [],
+  )
 
   const downloadMissing = async () => {
     if (!chartSymbol || downloading || dataJob.isActive) return
@@ -250,17 +340,22 @@ export function SuperChart() {
     }
   }
 
-  const latestBar = bars && bars.length > 0 ? bars[bars.length - 1] : null
-  const prevBar = bars && bars.length > 1 ? bars[bars.length - 2] : null
-  const activeContract =
-    latestBar?.contract ?? (roll && roll.length > 0 ? roll[roll.length - 1].contract : null)
+  const validHover = hoveredIndex !== null && bars && hoveredIndex >= 0 && hoveredIndex < bars.length ? hoveredIndex : null
+  const hudIndex = validHover ?? (bars && bars.length > 0 ? bars.length - 1 : null)
+  const hudBar = hudIndex !== null && bars ? bars[hudIndex] : null
+  const hudPrevBar = hudIndex !== null && hudIndex > 0 && bars ? bars[hudIndex - 1] : null
+  const hudContract = hudBar?.contract ?? (hudBar ? rollByDate.get(hudBar.date) ?? null : null)
 
   const toolbar = (
     <ChartToolbar
       product={chartedProduct}
-      latestBar={latestBar}
-      prevBar={prevBar}
-      activeContract={activeContract}
+      hudBar={hudBar}
+      hudPrevBar={hudPrevBar}
+      hudContract={hudContract}
+      isHovering={validHover !== null}
+      activeRange={activeRange}
+      hasBars={Boolean(bars && bars.length > 0)}
+      onSelectRange={selectRange}
       activeIndicators={selected}
       run={run}
       onFocusRunWindow={runWindow && bars && bars.length > 0 ? focusRunWindow : undefined}
@@ -373,7 +468,7 @@ export function SuperChart() {
         </div>
       )}
       <div className="super-chart-canvas">
-        <EChart option={option} preserveDataZoom zoomCommand={zoomCommand} />
+        <EChart option={option} preserveDataZoom zoomCommand={zoomCommand} onEvents={chartEvents} />
       </div>
     </div>
   )

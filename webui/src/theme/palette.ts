@@ -1,6 +1,6 @@
 // Validated categorical/status palette kept as plain hex/rgba literals because
 // ECharts renders to canvas and cannot read CSS custom properties directly.
-// Surface and ink colors match the Scheme A cool-neutral tokens in index.css.
+// Surface and ink colors match the light & dark graphite tokens in index.css.
 
 export const CATEGORICAL_LIGHT = [
   '#2563eb', // 1 blue
@@ -32,24 +32,30 @@ export const STATUS = {
 }
 
 // Chinese-market candlestick convention: red = price rose, green = price fell.
+// Values match `--up` / `--down` in index.css per theme.
 export const CANDLE = {
   up: '#e14948',
   down: '#12a572',
 }
 
-export const CHART_SURFACE = { light: '#ffffff', dark: '#111419' }
+export const CANDLE_DARK = {
+  up: '#ef5b5b',
+  down: '#1db584',
+}
+
+export const CHART_SURFACE = { light: '#ffffff', dark: '#181818' }
 export const INK = {
   light: {
-    primary: '#111318',
-    secondary: '#525866',
-    muted: '#868c98',
-    grid: 'rgba(15, 23, 42, 0.06)',
-    axis: 'rgba(15, 23, 42, 0.16)',
+    primary: '#141414',
+    secondary: '#595959',
+    muted: '#7a7a7a',
+    grid: 'rgba(0, 0, 0, 0.06)',
+    axis: 'rgba(0, 0, 0, 0.16)',
   },
   dark: {
-    primary: '#f0f2f5',
-    secondary: '#98a2b3',
-    muted: '#667085',
+    primary: '#ededed',
+    secondary: '#a1a1a1',
+    muted: '#7c7c7c',
     grid: 'rgba(255, 255, 255, 0.055)',
     axis: 'rgba(255, 255, 255, 0.14)',
   },

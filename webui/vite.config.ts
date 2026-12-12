@@ -16,6 +16,17 @@ export default defineConfig({
   build: {
     outDir: '../web/static',
     emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'zrender', test: /node_modules[\\/]zrender/, priority: 25 },
+            { name: 'echarts', test: /node_modules[\\/]echarts/, priority: 20 },
+            { name: 'vendor', test: /node_modules[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
   },
   // Tests share this file's plugins and resolution deliberately: a component
   // that builds must also be the component under test, and a second transform

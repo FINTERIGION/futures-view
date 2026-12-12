@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { RunDetail, TradeLog } from '../api/types'
-import { lineSeriesOption } from '../charts/builders'
+import { equityDrawdownOption } from '../charts/builders'
 import { Card } from '../components/Card'
 import { EChart } from '../components/EChart'
 import { Icon } from '../components/Icon'
@@ -10,6 +10,7 @@ import { formatMetricValue, metricTone } from '../components/metricFormat'
 import { Table } from '../components/Table'
 import type { Column } from '../components/Table'
 import { Tabs } from '../components/Tabs'
+import { useStickyState } from '../hooks/useStickyState'
 import { useWorkspace } from '../shell/workspaceStore'
 import { useIsDarkMode } from '../theme/useIsDarkMode'
 
@@ -25,16 +26,21 @@ export function ResultTables({ run }: { run: RunDetail }) {
   const [tab, setTab] = useState('trades')
   const [tradeSymbolFilter, setTradeSymbolFilter] = useState<string>('')
   const [focusedTradeId, setFocusedTradeId] = useState<number | null>(null)
+  const [showDrawdown, setShowDrawdown] = useStickyState<boolean>('ft.equityDrawdown', true)
 
   const equityOption = useMemo(
     () =>
-      lineSeriesOption(
+      equityDrawdownOption(
         dark,
         run.equity_records.map((r) => r.date),
-        [{ name: t('backtest.equityCurve'), values: run.equity_records.map((r) => r.equity) }],
-        { money: true, area: true },
+        run.equity_records.map((r) => r.equity),
+        {
+          showDrawdown,
+          equityLabel: t('backtest.equityCurve'),
+          drawdownLabel: t('backtest.drawdown'),
+        },
       ),
-    [dark, run.equity_records, t],
+    [dark, run.equity_records, showDrawdown, t],
   )
 
   const tabs = [
@@ -162,8 +168,21 @@ export function ResultTables({ run }: { run: RunDetail }) {
 
       {run.equity_records.length > 0 && (
         <div className="result-equity">
-          <Card title={t('backtest.equityCurve')}>
-            <EChart option={equityOption} height={210} />
+          <Card
+            title={t('backtest.equityCurve')}
+            actions={
+              <button
+                type="button"
+                className={`btn btn-xs ${showDrawdown ? 'btn-soft' : ''}`}
+                aria-pressed={showDrawdown}
+                title={t('backtest.toggleDrawdown')}
+                onClick={() => setShowDrawdown((v) => !v)}
+              >
+                {t('backtest.drawdown')}
+              </button>
+            }
+          >
+            <EChart key={run.id} option={equityOption} height={showDrawdown ? 296 : 210} preserveDataZoom />
           </Card>
         </div>
       )}

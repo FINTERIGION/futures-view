@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/client'
@@ -36,18 +36,36 @@ vi.mock('../api/endpoints', () => ({
 }))
 
 // Canvas-backed and irrelevant to the states under test -- except for the
-// pane count, which is the one thing about the built option these tests can
-// see, and the only way to tell "volume is drawn" from "volume is ticked".
+// pane count, zoom commands and event handlers, which let these tests verify
+// quick ranges, crosshair HUD linkage, and option reference stability.
 const seenOptions: unknown[] = []
+let lastZoomCommand: { start: number; end: number; seq: number } | null = null
+let lastChartEvents: Record<string, (params: unknown) => void> | undefined
 vi.mock('../components/EChart', () => ({
-  EChart: ({ option, preserveDataZoom }: { option: { grid?: unknown[] }; preserveDataZoom?: boolean }) => {
+  EChart: ({
+    option,
+    preserveDataZoom,
+    zoomCommand,
+    onEvents,
+  }: {
+    option: { grid?: unknown[] }
+    preserveDataZoom?: boolean
+    zoomCommand?: { start: number; end: number; seq: number } | null
+    onEvents?: Record<string, (params: unknown) => void>
+  }) => {
     if (preserveDataZoom && seenOptions.at(-1) !== option) seenOptions.push(option)
+    if (preserveDataZoom) {
+      lastZoomCommand = zoomCommand ?? null
+      lastChartEvents = onEvents
+    }
     return <div data-testid="chart" data-panes={option.grid?.length ?? 0} />
   },
 }))
 
 beforeEach(() => {
   seenOptions.length = 0
+  lastZoomCommand = null
+  lastChartEvents = undefined
   vi.mocked(productsApi.list).mockResolvedValue(PRODUCTS)
   vi.mocked(productsApi.roll).mockRejectedValue(new ApiError(400, 'no roll calendar'))
   vi.mocked(strategiesApi.list).mockResolvedValue(STRATEGIES)
@@ -416,5 +434,66 @@ describe('contract series switcher, indicator search, and direct download', () =
     const btn = await within(chartArea).findByRole('button', { name: 'Download SA history' })
     await user.click(btn)
     await waitFor(() => expect(dataApi.update).toHaveBeenCalledWith(['SA'], false, false))
+  })
+
+  it('zooms on quick time range presets, updates OHLCV HUD on crosshair hover, and shows swatch dots on indicator chips', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('ft.indicators', JSON.stringify(['ma']))
+    vi.mocked(productsApi.bars).mockResolvedValue({
+      symbol: 'SA',
+      bars: [
+        { date: '2024-01-02', open: 1000, high: 1020, low: 990, close: 1010, settle: 1010, oi: 5000, volume: 12500, contract: 'SA405' },
+        { date: '2025-06-02', open: 1010, high: 1050, low: 1005, close: 1040, settle: 1040, oi: 5200, volume: 25000, contract: 'SA509' },
+        { date: '2026-01-05', open: 1040, high: 1080, low: 1030, close: 1060, settle: 1060, oi: 5500, volume: 1500000, contract: 'SA605' },
+      ],
+    })
+    vi.mocked(indicatorsApi.values).mockResolvedValue({
+      symbol: 'SA',
+      indicator: 'ma',
+      params: { fast: 5, slow: 20 },
+      dates: ['2024-01-02', '2025-06-02', '2026-01-05'],
+      outputs: { fast: { values: [1010, 1040, 1060], valid_from: 0 } },
+    })
+
+    renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA' })
+
+    const hud = await screen.findByLabelText('Latest daily bar')
+    expect(hud).toHaveTextContent('SA605')
+    expect(hud).toHaveTextContent('2026-01-05')
+    expect(hud).toHaveTextContent('1060.00')
+    expect(hud).toHaveTextContent('1.50M')
+
+    // Indicator chip renders a colour swatch dot matching the series palette.
+    const maChip = screen.getByRole('button', { name: 'MA' })
+    expect(maChip.querySelectorAll('.chart-ind-dot').length).toBeGreaterThan(0)
+
+    const optionsBeforeHover = seenOptions.length
+
+    // Crosshair hover updates HUD to bar index 0 without rebuilding chart option.
+    act(() => {
+      lastChartEvents?.updateAxisPointer?.({ axesInfo: [{ axisDim: 'x', value: 0 }] })
+    })
+    const hoverHud = await screen.findByLabelText('Selected bar details')
+    expect(hoverHud).toHaveTextContent('SA405')
+    expect(hoverHud).toHaveTextContent('2024-01-02')
+    expect(hoverHud).toHaveTextContent('1010.00')
+    expect(hoverHud).toHaveTextContent('12.5k')
+    expect(seenOptions.length).toBe(optionsBeforeHover)
+
+    // Leaving canvas restores latest daily bar HUD.
+    act(() => {
+      lastChartEvents?.globalout?.({})
+    })
+    expect(await screen.findByLabelText('Latest daily bar')).toHaveTextContent('2026-01-05')
+
+    // Quick time range buttons dispatch zoomCommand without rebuilding option.
+    const rangeGroup = screen.getByRole('group', { name: 'Chart time range' })
+    await user.click(within(rangeGroup).getByRole('button', { name: '3M' }))
+    expect(lastZoomCommand).toMatchObject({ end: 100 })
+    expect(lastZoomCommand!.start).toBeGreaterThan(0)
+
+    await user.click(within(rangeGroup).getByRole('button', { name: 'All' }))
+    expect(lastZoomCommand).toMatchObject({ start: 0, end: 100 })
+    expect(seenOptions.length).toBe(optionsBeforeHover)
   })
 })

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Bar, IndicatorInfo, IndicatorValues, RollPoint } from '../api/types'
-import { CANDLE } from '../theme/palette'
+import { CANDLE, CANDLE_DARK, CATEGORICAL_DARK, CATEGORICAL_LIGHT } from '../theme/palette'
+import { indicatorChipColors } from './indicatorColor'
 import { MAX_SUB_PANES, superChartOption, type IndicatorLayer } from './superChartOption'
 
 function bar(date: string, o: number, h: number, l: number, c: number, v = 100): Bar {
@@ -179,7 +180,7 @@ describe('superChartOption indicators', () => {
     })
     expect(grids(option)).toHaveLength(2)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const series = (option.series as any[]).find((s) => s.name === 'RSI RSI')
+    const series = (option.series as any[]).find((s) => s.name === 'RSI')
     expect(series.data).toEqual([null, null, null, null])
   })
 
@@ -279,7 +280,7 @@ describe('superChartOption indicators', () => {
       ],
     })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const series = (option.series as any[]).find((s) => s.name === 'RSI RSI')
+    const series = (option.series as any[]).find((s) => s.name === 'RSI')
     // 2023-12-29 has no bar and is dropped; the two that match land on their
     // own dates, and the bars they do not cover stay null.
     expect(series.data).toEqual([null, 50, null, 80])
@@ -357,7 +358,7 @@ describe('superChartOption indicators', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const series = option.series as any[]
     const volume = series.find((s) => s.name === 'volume')
-    const oiSeries = series.find((s) => s.name === 'OI OI')
+    const oiSeries = series.find((s) => s.name === 'OI')
     const style = (s: { data: Array<{ itemStyle: { color: string; opacity: number } }> }, i: number) =>
       s.data[i].itemStyle
     expect(style(oiSeries, 0)).toEqual(style(volume, 0))
@@ -449,12 +450,12 @@ describe('superChartOption tooltip', () => {
       indicators: [layer(indicator(), values())],
     })
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const rsiIndex = (option.series as any[]).findIndex((s) => s.name === 'RSI RSI')
+    const rsiIndex = (option.series as any[]).findIndex((s) => s.name === 'RSI')
     const html = format(option, [
       candleParam,
-      { seriesIndex: rsiIndex, seriesType: 'line', seriesName: 'RSI RSI', dataIndex: 3, value: 72 },
+      { seriesIndex: rsiIndex, seriesType: 'line', seriesName: 'RSI', dataIndex: 3, value: 72 },
     ])
-    expect(html).toContain('RSI RSI')
+    expect(html).toContain('>RSI<')
     expect(html).toContain('>72.0<') // precision 1
   })
 
@@ -500,5 +501,114 @@ describe('superChartOption tooltip', () => {
     expect(html).toContain('SA509')
     expect(html).toContain('>开盘<')
     expect(html).toContain('>收盘<')
+  })
+
+  it('uses lifted dark-mode candle and signal colours matching CSS tokens', () => {
+    const macd = indicator({
+      key: 'macd',
+      label: 'MACD',
+      value_range: null,
+      guides: [],
+      outputs: [{ key: 'hist', label: 'hist', kind: 'bar', color: ['up', 'down'], style: 'solid' }],
+    })
+    const option = superChartOption({
+      dark: true,
+      bars: [bar('2024-01-02', 10, 11, 9, 10.5), bar('2024-01-03', 11, 11.2, 9, 10)],
+      panes: ['volume', 'ind:macd'],
+      signals: [
+        { date: '2024-01-02', direction: 'buy' },
+        { date: '2024-01-03', direction: 'sell' },
+      ],
+      indicators: [
+        layer(
+          macd,
+          values({
+            indicator: 'macd',
+            dates: ['2024-01-02', '2024-01-03'],
+            outputs: { hist: { values: [1, -1], valid_from: 0 } },
+          }),
+        ),
+      ],
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const series = option.series as any[]
+    const price = series[0]
+    const volume = series.find((s) => s.name === 'volume')
+    const hist = series.find((s) => s.name === 'MACD hist')
+
+    expect(price.itemStyle.color).toBe(CANDLE_DARK.up)
+    expect(price.itemStyle.color0).toBe(CANDLE_DARK.down)
+    expect(price.markPoint.data[0].itemStyle.color).toBe(CANDLE_DARK.up)
+    expect(price.markPoint.data[1].itemStyle.color).toBe(CANDLE_DARK.down)
+    expect(volume.data[0].itemStyle.color).toBe(CANDLE_DARK.up)
+    expect(volume.data[1].itemStyle.color).toBe(CANDLE_DARK.down)
+    expect(hist.data[0].itemStyle.color).toBe(CANDLE_DARK.up)
+    expect(hist.data[1].itemStyle.color).toBe(CANDLE_DARK.down)
+  })
+
+  it('confines tooltips inside the chart, deduplicates prefixed series names, and shows one bottom axisPointer date pill', () => {
+    const ma = indicator({
+      key: 'ma',
+      label: 'MA',
+      pane: 'main',
+      outputs: [{ key: 'fast', label: 'MA(5)', kind: 'line', color: 0, style: 'solid' }],
+    })
+    const option = superChartOption({
+      dark: false,
+      bars: BARS,
+      panes: ['volume', 'ind:rsi'],
+      indicators: [layer(ma, null), layer(indicator(), values())],
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    expect((option.tooltip as any).confine).toBe(true)
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const xAxis = option.xAxis as any[]
+    expect(xAxis.map((a) => a.axisPointer.label.show)).toEqual([false, false, true])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const names = (option.series as any[]).map((s) => s.name).filter(Boolean)
+    expect(names).toContain('MA(5)')
+    expect(names).toContain('RSI')
+    expect(names).not.toContain('MA MA(5)')
+    expect(names).not.toContain('RSI RSI')
+  })
+})
+
+describe('indicatorChipColors', () => {
+  it('resolves theme-matched swatches in main-then-sub render order and deduplicates repeated colours', () => {
+    const ma = indicator({
+      key: 'ma',
+      label: 'MA',
+      pane: 'main',
+      outputs: [
+        { key: 'fast', label: 'MA5', kind: 'line', color: 0, style: 'solid' },
+        { key: 'slow', label: 'MA20', kind: 'line', color: 1, style: 'solid' },
+      ],
+    })
+    const boll = indicator({
+      key: 'boll',
+      label: 'BOLL',
+      pane: 'main',
+      outputs: [
+        { key: 'upper', label: 'Upper', kind: 'line', color: 'muted', style: 'dashed' },
+        { key: 'mid', label: 'Mid', kind: 'line', color: 2, style: 'solid' },
+        { key: 'lower', label: 'Lower', kind: 'line', color: 'muted', style: 'dashed' },
+      ],
+    })
+    const oi = indicator({
+      key: 'oi',
+      label: 'OI',
+      pane: 'sub',
+      outputs: [{ key: 'oi', label: 'OI', kind: 'bar', color: 'candle', style: 'solid' }],
+    })
+
+    const light = indicatorChipColors([oi, ma, boll], false)
+    expect(light.get('ma')).toEqual([CATEGORICAL_LIGHT[0], CATEGORICAL_LIGHT[1]])
+    expect(light.get('boll')).toHaveLength(2)
+    expect(light.get('boll')).toContain(CATEGORICAL_LIGHT[2])
+    expect(light.get('oi')).toEqual([CANDLE.up, CANDLE.down])
+
+    const dark = indicatorChipColors([oi, ma, boll], true)
+    expect(dark.get('ma')).toEqual([CATEGORICAL_DARK[0], CATEGORICAL_DARK[1]])
+    expect(dark.get('oi')).toEqual([CANDLE_DARK.up, CANDLE_DARK.down])
   })
 })

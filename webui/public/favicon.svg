@@ -2,7 +2,7 @@
   <!-- The top bar's brand mark (accent tile, candlesticks) redrawn for tab
        size: a solid down-bar and a hollow up-bar, every edge on an even
        coordinate so the 16px render lands on whole pixels. -->
-  <rect width="32" height="32" rx="7" fill="#2a78d6"/>
+  <rect width="32" height="32" rx="7" fill="#2563eb"/>
   <g fill="#fff">
     <path d="M8 12h2v16H8zM4 16h10v10H4z"/>
     <path fill-rule="evenodd" d="M22 4h2v4h-2zM22 20h2v4h-2zM18 8h10v12H18zM20 10v8h6v-8z"/>

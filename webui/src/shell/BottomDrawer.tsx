@@ -1,13 +1,14 @@
-import type { MouseEvent } from 'react'
+import { lazy, Suspense, type MouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '../components/Icon'
 import type { TabItem } from '../components/Tabs'
 import { Tabs } from '../components/Tabs'
-import { AlertPanel } from '../panels/AlertPanel'
 import { BacktestPanel } from '../panels/BacktestPanel'
-import { HistoryPanel } from '../panels/HistoryPanel'
 import { useDrawerResize } from './useDrawerResize'
 import { useWorkspace, type DrawerTab } from './workspaceStore'
+
+const AlertPanel = lazy(() => import('../panels/AlertPanel').then((m) => ({ default: m.AlertPanel })))
+const HistoryPanel = lazy(() => import('../panels/HistoryPanel').then((m) => ({ default: m.HistoryPanel })))
 
 export function BottomDrawer() {
   const { t } = useTranslation()
@@ -103,8 +104,18 @@ export function BottomDrawer() {
       </div>
       <div className={`bdrawer-body${drawerTab === 'backtest' ? ' is-split' : ''}`}>
         {drawerTab === 'backtest' && <BacktestPanel key={backtestPrefill?.seq ?? 0} prefill={backtestPrefill?.value} />}
-        {drawerTab === 'alerts' && <AlertPanel />}
-        {drawerTab === 'runs' && <HistoryPanel />}
+        {drawerTab !== 'backtest' && (
+          <Suspense
+            fallback={
+              <div className="empty-state">
+                <span className="spinner" />
+              </div>
+            }
+          >
+            {drawerTab === 'alerts' && <AlertPanel />}
+            {drawerTab === 'runs' && <HistoryPanel />}
+          </Suspense>
+        )}
       </div>
     </div>
   )

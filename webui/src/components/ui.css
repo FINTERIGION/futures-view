@@ -79,7 +79,7 @@
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-fg);
-  box-shadow: var(--shadow-sm), var(--shadow-inset);
+  box-shadow: var(--shadow-sm);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -181,7 +181,7 @@
   gap: 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  background: var(--segmented-bg);
 }
 
 .segmented-btn {
@@ -208,10 +208,10 @@
 }
 
 .segmented-btn.active {
-  background: var(--surface);
+  background: var(--segmented-active);
   color: var(--text);
   font-weight: 600;
-  box-shadow: var(--shadow-sm);
+  box-shadow: var(--shadow-sm), var(--shadow-inset);
 }
 
 /* ============================================================================
@@ -531,6 +531,11 @@ table.dtable {
 .dtable .col-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.dtable th.col-num + th:not(.col-num),
+.dtable td.col-num + td:not(.col-num) {
+  padding-left: 22px;
 }
 
 .dtable tbody tr.row-selectable td {
@@ -1257,7 +1262,7 @@ table.dtable {
 .drawer-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(9, 11, 16, 0.48);
+  background: var(--backdrop);
   backdrop-filter: blur(3px);
   z-index: var(--z-backdrop);
   animation: fade-in var(--dur-2) var(--ease);
