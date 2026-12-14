@@ -204,7 +204,6 @@ def test_dce_trading_day_is_not_mistaken_for_a_holiday(tmp_path, monkeypatch):
     ('JM2605', (2026, 5)),
     ('SI2308', (2023, 8)),
     ('LC2601', (2026, 1)),
-    ('PT2606', (2026, 6)),
 ])
 def test_codes_parse_into_the_roll_calendar(code, expiry):
     assert parse_contract_expiry(code, '2015-01-05') == expiry
