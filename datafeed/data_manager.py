@@ -78,7 +78,7 @@ class DataManager:
             Single-product alias used when ``symbols`` is omitted.
         update : bool
             Whether to refresh data from the exchange first. Incremental: CZCE
-            re-fetches the current year, SHFE and DCE the last few days.
+            and GFEX re-fetch the current year, SHFE and DCE the last few days.
         """
         if symbols is None:
             symbols = [symbol] if symbol else ['SA']
@@ -427,8 +427,9 @@ class DataManager:
     def _drop_priceless_rows(raw: pd.DataFrame, symbol: str) -> pd.DataFrame:
         """Drop contract rows missing any of open/high/low/close.
 
-        SHFE lists every contract every day, and on a day one did not trade it
-        publishes close and settle with open/high/low left blank. Kept, such a
+        SHFE and GFEX list every contract every day, and on a day one did not
+        trade (or only printed EFP volume) they publish close and settle with
+        open/high/low left blank. Kept, such a
         row reads as a real print: the engine fills an order or a roll at its
         open, the NaN becomes the position's average entry, and equity is NaN
         from then on -- which is how every risk-sized run on AG or AU died on

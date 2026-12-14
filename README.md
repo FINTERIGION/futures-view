@@ -1,6 +1,6 @@
 # FuturesView
 
-**A chart-first research workspace for Chinese commodity futures** on **CZCE**, **SHFE**, and **DCE**, running locally in your browser on top of a daily-bar backtesting engine.
+**A chart-first research workspace for Chinese commodity futures** on **CZCE**, **SHFE**, **DCE**, and **GFEX**, running locally in your browser on top of a daily-bar backtesting engine.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/webui-dark.png">

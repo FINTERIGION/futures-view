@@ -1,4 +1,4 @@
-"""Registered products (CZCE, SHFE, DCE) and symbol helpers.
+"""Registered products (CZCE, SHFE, DCE, GFEX) and symbol helpers.
 
 The registry itself lives in ``datafeed/products.json`` (git-tracked; edited
 either by hand or through the web panel's Products page) -- this module is
@@ -35,9 +35,9 @@ Contract codes are normalised to UPPERCASE + 4-digit YYMM regardless of venue
 This registry is a *catalog* of what the toolkit can fetch and cost correctly;
 the universe actually traded is each runner's ``DEFAULT_SYMBOLS``, a subset --
 most of what is registered here sits out of the traded set. Doing so costs
-nothing: SHFE and DCE payloads are per-day and shared, so an extra product on
-those venues is a cache hit, which keeps its data fresh and makes switching it
-into the traded set a one-word change.
+nothing: SHFE, DCE, and GFEX payloads are shared across products, so an extra
+product on those venues is a cache hit, which keeps its data fresh and makes
+switching it into the traded set a one-word change.
 
 The numbers below are a starting point, not a live feed: exchanges revise
 multipliers, margin floors, and fee schedules by notice, and a broker's margin
@@ -64,7 +64,7 @@ _REGISTRY_LOCK = threading.RLock()
 
 DEFAULT_MAIN_MONTHS = (1, 5, 9)
 DEFAULT_ROLL_LEAD_MONTHS = 1
-SUPPORTED_EXCHANGES = ('CZCE', 'SHFE', 'DCE')
+SUPPORTED_EXCHANGES = ('CZCE', 'SHFE', 'DCE', 'GFEX')
 
 REGISTRY_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'products.json')
 

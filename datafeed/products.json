@@ -1066,5 +1066,92 @@
     "tick_size": 1.0,
     "margin_rate": 0.10,
     "commission_per_lot": 3.0
+  },
+  "SI": {
+    "exchange": "GFEX",
+    "name": "industrial_silicon",
+    "name_zh": "工业硅",
+    "start_year": 2022,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 5.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.13,
+    "commission_rate": 1e-04
+  },
+  "LC": {
+    "exchange": "GFEX",
+    "name": "lithium_carbonate",
+    "name_zh": "碳酸锂",
+    "start_year": 2023,
+    "main_months": [
+      1,
+      5,
+      9
+    ],
+    "multiplier": 1.0,
+    "tick_size": 20.0,
+    "margin_rate": 0.19,
+    "commission_rate": 8e-05
+  },
+  "PS": {
+    "exchange": "GFEX",
+    "name": "polysilicon",
+    "name_zh": "多晶硅",
+    "start_year": 2024,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 3.0,
+    "tick_size": 5.0,
+    "margin_rate": 0.16,
+    "commission_rate": 1e-04
+  },
+  "LI": {
+    "exchange": "GFEX",
+    "name": "lithium_hydroxide",
+    "name_zh": "氢氧化锂",
+    "start_year": 2026,
+    "main_months": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12
+    ],
+    "multiplier": 1.0,
+    "tick_size": 20.0,
+    "margin_rate": 0.14,
+    "commission_rate": 1e-04
   }
 }

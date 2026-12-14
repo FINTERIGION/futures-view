@@ -61,8 +61,8 @@ def coverage_for(symbol: str) -> dict:
 
 def data_file_paths(symbol: str) -> list:
     """Every on-disk file a product's data occupies -- used by the "purge
-    data" option on delete. Cache payloads (``cache/{CZCE,SHFE,DCE}/...``)
-    are shared across products on SHFE/DCE and are intentionally left
+    data" option on delete. Cache payloads (``cache/{CZCE,SHFE,DCE,GFEX}/...``)
+    are shared across products on SHFE/DCE/GFEX and are intentionally left
     alone; only this product's own generated CSVs and meta file are listed.
     """
     paths = [

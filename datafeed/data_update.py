@@ -294,7 +294,7 @@ def add_cli_args(parser) -> None:
     mode.add_argument(
         '--force',
         action='store_true',
-        help='Re-download everything. Cheap for CZCE (a file per year), but for '
+        help='Re-download everything. Cheap for CZCE/GFEX (a file per year), but for '
              'SHFE/DCE this re-fetches every trading day since start_year.',
     )
     mode.add_argument(

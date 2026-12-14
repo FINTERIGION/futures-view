@@ -35,7 +35,7 @@ futures-view/
 │   ├── products.json          #   Product specifications (multiplier, margin, fees, roll months)
 │   ├── products.py            #   Registry loader, validator, and cost/roll helpers
 │   ├── roll_calendar.py       #   Trading date -> active main contract mapper
-│   ├── sources.py             #   Exchange download & cache adapters (CZCE / SHFE / DCE)
+│   ├── sources.py             #   Exchange download & cache adapters (CZCE / SHFE / DCE / GFEX)
 │   ├── data_update.py         #   OI-weighted continuous series builder & CSV writer
 │   └── data_manager.py        #   DataFrame loader and universe alignment for Engine
 ├── web/                       # FastAPI backend for the web panel
@@ -70,7 +70,7 @@ futures-view/
 │       └── theme/             #   Light/dark mode & categorical chart palette
 ├── tests/                     # Pytest suite (runs on synthetic MarketData fixtures)
 ├── data/                      # Generated `{SYMBOL}.csv` and `{SYMBOL}_weighted.csv` (gitignored)
-├── cache/                     # Raw exchange payloads `cache/{CZCE,SHFE,DCE}/` (gitignored)
+├── cache/                     # Raw exchange payloads `cache/{CZCE,SHFE,DCE,GFEX}/` (gitignored)
 └── results/                   # CLI outputs and `webpanel.db` (gitignored)
 ```
 

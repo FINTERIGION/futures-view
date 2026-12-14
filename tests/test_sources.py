@@ -6,16 +6,19 @@ matching the "synthetic data, no real CSVs" convention in conftest.py.
 
 import gzip
 import http.client
+import io
 import json
 import os
 import threading
 import urllib.error
+import zipfile
 from datetime import date, timedelta
 
 import pandas as pd
 import pytest
 
 from datafeed import sources
+from datafeed.data_update import DataUpdate
 from datafeed.products import PRODUCTS, parse_product
 from datafeed.roll_calendar import parse_contract_expiry
 from datafeed.sources import (
@@ -24,6 +27,7 @@ from datafeed.sources import (
     _DailyFileSource,
     _DceAuth,
     _DceSource,
+    _GfexSource,
     _ShfeSource,
     _text,
     get_source,
@@ -198,6 +202,9 @@ def test_dce_trading_day_is_not_mistaken_for_a_holiday(tmp_path, monkeypatch):
     ('RB2612', (2026, 12)),
     ('C2601', (2026, 1)),
     ('JM2605', (2026, 5)),
+    ('SI2308', (2023, 8)),
+    ('LC2601', (2026, 1)),
+    ('PT2606', (2026, 6)),
 ])
 def test_codes_parse_into_the_roll_calendar(code, expiry):
     assert parse_contract_expiry(code, '2015-01-05') == expiry
@@ -541,15 +548,16 @@ def test_a_failed_call_reports_the_exchange_message(tmp_path, dce_env, monkeypat
     ('SA', sources._CzceSource),
     ('RB', _ShfeSource),
     ('C', _DceSource),
+    ('SI', _GfexSource),
 ])
 def test_get_source_dispatches_on_exchange(tmp_path, symbol, cls):
     assert isinstance(get_source(symbol, PRODUCTS[symbol], str(tmp_path)), cls)
 
 
 def test_get_source_rejects_an_unknown_exchange(tmp_path):
-    meta = dict(PRODUCTS['SA'], exchange='GFEX')
-    with pytest.raises(NotImplementedError, match='GFEX'):
-        get_source('SI', meta, str(tmp_path))
+    meta = dict(PRODUCTS['SA'], exchange='CFFEX')
+    with pytest.raises(NotImplementedError, match='CFFEX'):
+        get_source('IF', meta, str(tmp_path))
 
 
 def test_shfe_and_dce_share_one_cache_dir_across_products(tmp_path):
@@ -562,6 +570,10 @@ def test_shfe_and_dce_share_one_cache_dir_across_products(tmp_path):
     assert corn.cache_path(date(2026, 1, 5)) == coal.cache_path(date(2026, 1, 5))
     assert corn.cache_path(date(2026, 1, 5)) != rb.cache_path(date(2026, 1, 5))
 
+    si = make_source(_GfexSource, 'SI', tmp_path)
+    lc = make_source(_GfexSource, 'LC', tmp_path)
+    assert si.cache_path(2026) == lc.cache_path(2026)
+
 
 def test_every_exchange_caches_under_its_own_subfolder(tmp_path):
     """No venue writes into the top of ``cache/`` -- that holds only meta files."""
@@ -569,6 +581,9 @@ def test_every_exchange_caches_under_its_own_subfolder(tmp_path):
     cotton = make_source(sources._CzceSource, 'CF', tmp_path)
     assert soda.cache_path(2026) == str(tmp_path / 'CZCE' / 'SA2026.txt')
     assert cotton.cache_path(2026) == str(tmp_path / 'CZCE' / 'CF2026.txt')
+
+    si = make_source(_GfexSource, 'SI', tmp_path)
+    assert si.cache_path(2026) == str(tmp_path / 'GFEX' / 'ALLFUTURES2026_CSV.zip')
 
     rb = make_source(_ShfeSource, 'RB', tmp_path)
     corn = make_source(_DceSource, 'C', tmp_path)
@@ -796,4 +811,287 @@ def test_czce_previous_year_cached_in_same_year_refreshes_after_new_year(tmp_pat
     monkeypatch.setattr(sources, '_http_download', fake_download)
     src.sync()
     assert any('2024' in u for u in fetched)
+
+
+# --------------------------------------------------------------------------
+# GFEX extraction & yearly ZIP caching
+# --------------------------------------------------------------------------
+
+def _gfex_csv_bytes(rows, title='广州期货交易所期货历史行情表(2022SI)', encoding='utf-8-sig') -> bytes:
+    header = (
+        '交易日期,品种名称,交割月份,合约代码,前结算价,开盘价,最高价,最低价,'
+        '收盘价,结算价,涨跌,涨跌1,成交量,持仓量,持仓量变化,成交额'
+    )
+    lines = [title, header, *rows]
+    return ('\r\n'.join(lines) + '\r\n').encode(encoding)
+
+
+def _gfex_zip_bytes(members: dict) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+        for name, content in members.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def _write_zip(path: str, members: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as fh:
+        fh.write(_gfex_zip_bytes(members))
+
+
+def test_gfex_url_matches_exchange_history_archive_pattern():
+    assert (
+        sources._gfex_url(2022)
+        == 'http://www.gfex.com.cn/gfex/gfexfile/history/ALLFUTURES2022_CSV.zip'
+    )
+
+
+def test_gfex_csv_parsing_normalizes_codes_dates_and_blank_ohlc():
+    raw = _gfex_csv_bytes([
+        '20221222,工业硅,2308,si2308,18500.00,19100.00,19720.00,18160.00,18310.00,18540.00,-190.00,40.00,28742,4710,4710,2664569100',
+        # untraded / EFP contract: open/high/low blank, close/settle populated
+        '20221222,工业硅,2312,si2312,18500.00,,,,18355.00,18780.00,-145.00,280.00,0,507,0,0',
+        # option, subtotal, and another product must be ignored
+        '20221222,工业硅,2308,si2308-C-18000,100,100,100,100,100,100,0,0,10,10,0,1000',
+        '20221222,碳酸锂,2401,lc2401,200000,200000,200000,200000,200000,200000,0,0,10,10,0,2000000',
+        '20221222,工业硅,小计,小计,,,,,,,,0,28742,5217,4710,2664569100',
+    ])
+    frame = _clean_contract_bars(sources._read_gfex_csv(raw, 'SI', 'SIFUTURES2022.csv'))
+    assert list(frame.columns) == sources.REQUIRED_COLUMNS
+    assert list(frame['contract']) == ['SI2308', 'SI2312']
+
+    traded = frame.iloc[0]
+    assert traded['date'] == pd.Timestamp('2022-12-22')
+    assert traded['open'] == pytest.approx(19100.0)
+    assert traded['high'] == pytest.approx(19720.0)
+    assert traded['low'] == pytest.approx(18160.0)
+    assert traded['close'] == pytest.approx(18310.0)
+    assert traded['settle'] == pytest.approx(18540.0)
+    assert traded['volume'] == pytest.approx(28742.0)
+    assert traded['oi'] == pytest.approx(4710.0)
+
+    untraded = frame.iloc[1]
+    assert pd.isna(untraded['open'])
+    assert pd.isna(untraded['high'])
+    assert pd.isna(untraded['low'])
+    assert untraded['close'] == pytest.approx(18355.0)
+    assert untraded['oi'] == pytest.approx(507.0)
+
+
+@pytest.mark.parametrize('encoding', ['utf-8-sig', 'gb18030'])
+def test_gfex_csv_handles_encodings_and_quoted_numbers(encoding):
+    raw = _gfex_csv_bytes(
+        ['20230721,碳酸锂,2401,lc2401,"246,000.00","240,000.00","242,000.00","215,100.00","215,100.00","224,900.00",-30900,-21100,"65,432","20,000",20000,14715656800'],
+        title='广州期货交易所期货历史行情表(2023LC)',
+        encoding=encoding,
+    )
+    frame = _clean_contract_bars(sources._read_gfex_csv(raw, 'LC', 'LCFUTURES2023.csv'))
+    assert len(frame) == 1
+    row = frame.iloc[0]
+    assert row['contract'] == 'LC2401'
+    assert row['open'] == pytest.approx(240000.0)
+    assert row['close'] == pytest.approx(215100.0)
+    assert row['volume'] == pytest.approx(65432.0)
+
+
+def test_gfex_load_bars_reads_multiple_years_and_skips_prelisting_years(tmp_path):
+    """LC listed in 2023; if start_year=2022, a 2022 ZIP without LC is skipped cleanly."""
+    src = make_source(_GfexSource, 'LC', tmp_path, start_year=2022)
+    src.year = 2023
+    _write_zip(src.cache_path(2022), {
+        'SIFUTURES2022.csv': _gfex_csv_bytes([
+            '20221222,工业硅,2308,si2308,18500,19100,19720,18160,18310,18540,-190,40,28742,4710,4710,2664569100',
+        ]),
+    })
+    _write_zip(src.cache_path(2023), {
+        'LCFUTURES2023.csv': _gfex_csv_bytes([
+            '20230721,碳酸锂,2401,lc2401,246000,240000,242000,215100,215100,224900,-30900,-21100,65432,20000,20000,14715656800',
+        ], title='广州期货交易所期货历史行情表(2023LC)'),
+    })
+
+    bars = src.load_bars()
+    assert len(bars) == 1
+    assert bars.iloc[0]['contract'] == 'LC2401'
+    assert bars.iloc[0]['date'] == pd.Timestamp('2023-07-21')
+
+
+def test_gfex_load_bars_without_cache_is_an_actionable_error(tmp_path):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2022)
+    src.year = 2022
+    with pytest.raises(ValueError, match='data_update'):
+        src.load_bars()
+
+
+def test_gfex_sync_caches_settled_past_years_and_refreshes_partial_or_corrupt_ones(tmp_path, monkeypatch):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2022)
+    src.year = 2025
+
+    # 2022: settled (valid zip, mtime in 2024 > 2022) -> cache hit
+    p2022 = src.cache_path(2022)
+    _write_zip(p2022, {'SIFUTURES2022.csv': b'ok'})
+    ts_2024 = pd.Timestamp('2024-02-01').timestamp()
+    os.utime(p2022, (ts_2024, ts_2024))
+
+    # 2023: partial (mtime in Dec 2023 == 2023) -> must refresh
+    p2023 = src.cache_path(2023)
+    _write_zip(p2023, {'SIFUTURES2023.csv': b'partial'})
+    ts_dec2023 = pd.Timestamp('2023-12-20').timestamp()
+    os.utime(p2023, (ts_dec2023, ts_dec2023))
+
+    # 2024: corrupt non-zip file (even with mtime in 2025) -> must refresh
+    p2024 = src.cache_path(2024)
+    with open(p2024, 'wb') as fh:
+        fh.write(b'not-a-valid-zip-archive-at-all')
+    ts_2025 = pd.Timestamp('2025-02-01').timestamp()
+    os.utime(p2024, (ts_2025, ts_2025))
+
+    fetched = []
+
+    def fake_download(url, dest, headers=None):
+        fetched.append(url)
+        _write_zip(dest, {'SIFUTURES.csv': b'fresh'})
+
+    monkeypatch.setattr(sources, '_gfex_download', fake_download)
+    refreshed = src.sync()
+
+    assert '2022' not in refreshed
+    assert refreshed == ['2023', '2024', '2025']
+    assert not any('2022' in u for u in fetched)
+    assert src.failures == []
+
+
+def test_gfex_current_year_not_yet_published_is_not_a_failure(tmp_path, monkeypatch):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2026)
+    src.year = 2026
+
+    def missing(url, dest, headers=None):
+        raise NoDataForDate(url)
+
+    monkeypatch.setattr(sources, '_gfex_download', missing)
+    assert src.sync() == []
+    assert src.failures == []
+
+
+def test_gfex_missing_history_year_is_a_failure(tmp_path, monkeypatch):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2022)
+    src.year = 2023
+
+    def missing(url, dest, headers=None):
+        raise NoDataForDate(url)
+
+    monkeypatch.setattr(sources, '_gfex_download', missing)
+    src.sync()
+    assert src.failures == ['2022']
+
+
+def test_gfex_rejects_invalid_zip_and_preserves_existing_cache(tmp_path, monkeypatch):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2026)
+    src.year = 2026
+    path = src.cache_path(2026)
+    good_bytes = _gfex_zip_bytes({'SIFUTURES2026.csv': b'good'})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as fh:
+        fh.write(good_bytes)
+
+    # Server answers 200 with an HTML error page instead of a ZIP
+    monkeypatch.setattr(sources, '_http_bytes', lambda *a, **k: b'<html>maintenance</html>')
+    assert src.sync() == []
+    assert src.failures == ['2026']
+    with open(path, 'rb') as fh:
+        assert fh.read() == good_bytes
+
+
+def test_gfex_fingerprint_detects_backfilled_year_and_ignores_identical_refetch(tmp_path):
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2022)
+    src.year = 2023
+    _write_zip(src.cache_path(2023), {'SIFUTURES2023.csv': b'y2023'})
+    fp_only_2023 = src.fingerprint()
+    assert fp_only_2023 is not None
+
+    # Re-writing identical 2023 bytes keeps the fingerprint unchanged
+    _write_zip(src.cache_path(2023), {'SIFUTURES2023.csv': b'y2023'})
+    assert src.fingerprint() == fp_only_2023
+
+    # Backfilling 2022 into the shared GFEX cache changes the fingerprint
+    _write_zip(src.cache_path(2022), {'SIFUTURES2022.csv': b'y2022'})
+    assert src.fingerprint() != fp_only_2023
+
+
+def test_gfex_concurrent_writers_cannot_corrupt_shared_year_zip(tmp_path):
+    """Two GFEX products updating at the same time write the same yearly ZIP."""
+    src = make_source(_GfexSource, 'SI', tmp_path, start_year=2026)
+    path = src.cache_path(2026)
+    zips = {
+        tag: _gfex_zip_bytes({f'{tag}FUTURES2026.csv': (tag * 4000).encode('ascii')})
+        for tag in ('SI', 'LC', 'PS', 'PT', 'PD', 'LI')
+    }
+    errors = []
+    barrier = threading.Barrier(len(zips))
+
+    def writer(tag: str, payload: bytes):
+        try:
+            barrier.wait()
+            for _ in range(10):
+                sources._validate_zip_bytes(payload, tag)
+                with sources._atomic_path(path) as tmp_file:
+                    with open(tmp_file, 'wb') as fh:
+                        fh.write(payload)
+        except Exception as exc:      # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(tag, payload))
+               for tag, payload in zips.items()]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors, errors
+    with zipfile.ZipFile(path) as zf:
+        assert zf.testzip() is None
+        assert len(zf.namelist()) == 1
+    assert os.listdir(src.dir) == [os.path.basename(path)]
+
+
+def test_gfex_end_to_end_data_update_builds_raw_and_weighted_csvs(tmp_path, monkeypatch):
+    payload_2026 = _gfex_zip_bytes({
+        'SIFUTURES2026.csv': _gfex_csv_bytes([
+            '20260105,工业硅,2605,si2605,8700,8710,8800,8650,8750,8740,40,30,40000,80000,1000,1748000000',
+            '20260105,工业硅,2609,si2609,8800,8810,8900,8750,8850,8840,40,30,10000,20000,500,442000000',
+            # untraded blank-OHLC row: kept in SI.csv, excluded from SI_weighted.csv
+            '20260105,工业硅,2612,si2612,8900,,,,8900,8900,0,0,0,50,0,0',
+        ], title='广州期货交易所期货历史行情表(2026SI)'),
+    })
+
+    def fake_http(url, headers=None, min_bytes=0):
+        return payload_2026
+
+    monkeypatch.setattr(sources, '_http_bytes', fake_http)
+    job = DataUpdate('SI', data_dir=str(tmp_path / 'data'), cache_dir=str(tmp_path / 'cache'))
+    job.source.start_year = 2026
+    job.source.year = 2026
+
+    raw = job.update()
+    assert job.stale_keys == []
+    assert list(raw['contract']) == ['SI2605', 'SI2609', 'SI2612']
+
+    weighted = pd.read_csv(job.weighted_path)
+    assert len(weighted) == 1
+    assert weighted.loc[0, 'close'] == pytest.approx((8750 * 80000 + 8850 * 20000) / 100000)
+    assert weighted.loc[0, 'oi'] == pytest.approx(100000)
+    assert weighted.loc[0, 'volume'] == pytest.approx(50000)
+
+    # A second run with identical bytes skips rebuild cleanly
+    calls = {'load': 0}
+    orig_load = job.source.load_bars
+
+    def counted_load():
+        calls['load'] += 1
+        return orig_load()
+
+    monkeypatch.setattr(job.source, 'load_bars', counted_load)
+    job.update()
+    assert calls['load'] == 0
+
 

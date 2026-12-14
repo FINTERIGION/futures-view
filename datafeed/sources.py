@@ -1,10 +1,11 @@
 """Per-exchange market-data sources.
 
-CZCE publishes one pipe-delimited text file per product per year. SHFE and DCE
-both publish one JSON payload per *trading day* covering every product at once.
-That difference in granularity is why this module exists: ``DataUpdate`` owns
-cleaning, OI weighting, and CSV writing, and delegates "give me the raw bars for
-this product" to an ``ExchangeSource``.
+CZCE publishes one pipe-delimited text file per product per year. GFEX
+publishes one ZIP archive per year containing one CSV per listed product. SHFE
+and DCE both publish one JSON payload per *trading day* covering every product
+at once. That difference in granularity is why this module exists:
+``DataUpdate`` owns cleaning, OI weighting, and CSV writing, and delegates
+"give me the raw bars for this product" to an ``ExchangeSource``.
 
 Every source returns the same thing from ``load_bars()``: a cleaned, de-duplicated,
 date-sorted frame with exactly ``REQUIRED_COLUMNS``. Sources hand string values to
@@ -12,10 +13,11 @@ date-sorted frame with exactly ``REQUIRED_COLUMNS``. Sources hand string values 
 
 Cache layout::
 
-    cache/CZCE/{SYM}{YEAR}.txt         CZCE, one file per product-year
-    cache/SHFE/kx{YYYYMMDD}.json.gz    shared by every SHFE product
+    cache/CZCE/{SYM}{YEAR}.txt              CZCE, one file per product-year
+    cache/GFEX/ALLFUTURES{YEAR}_CSV.zip     shared by every GFEX product
+    cache/SHFE/kx{YYYYMMDD}.json.gz         shared by every SHFE product
     cache/DCE/dayQuotes{YYYYMMDD}.json.gz   shared by every DCE product
-    cache/{SHFE,DCE}/_calendar.json    self-built trading calendar
+    cache/{SHFE,DCE}/_calendar.json         self-built trading calendar
 
 Every venue keeps its payloads in ``cache/{EXCHANGE}/``; only the per-product
 ``{SYM}.meta.json`` rebuild bookkeeping written by ``DataUpdate`` sits at the
@@ -25,9 +27,11 @@ top of ``cache/``.
 from __future__ import annotations
 
 import contextlib
+import csv
 import gzip
 import hashlib
 import http.client
+import io
 import json
 import logging
 import os
@@ -37,6 +41,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import zipfile
 from datetime import date, datetime, timedelta
 from typing import Dict, List, Optional
 
@@ -337,12 +342,13 @@ def _detect_encoding(raw: bytes) -> str:
     return 'utf-8'
 
 
-def _normalize_columns(columns) -> list:
+def _normalize_columns(columns, header_map: dict = None) -> list:
+    mapping = _CZCE_HEADER_MAP if header_map is None else header_map
     mapped = []
     seen = {}
     for col in columns:
-        key = str(col).replace('﻿', '').strip().replace(' ', '')
-        base = _CZCE_HEADER_MAP.get(key, key)
+        key = str(col).replace('\ufeff', '').strip().replace(' ', '')
+        base = mapping.get(key, key)
         count = seen.get(base, 0)
         name = f'{base}_{count}' if count else base
         seen[base] = count + 1
@@ -824,7 +830,7 @@ class _DceAuth:
         if not key or not secret:
             raise RuntimeError(
                 f'DCE products need {_DCE_ENV_KEY} and {_DCE_ENV_SECRET} in the '
-                f'environment. CZCE and SHFE products do not need them.'
+                f'environment. CZCE, SHFE, and GFEX products do not need them.'
             )
         return key, secret
 
@@ -973,6 +979,267 @@ class _DceSource(_DailyFileSource):
 
 
 # --------------------------------------------------------------------------
+# GFEX -- one shared ZIP of per-product CSVs per year
+# --------------------------------------------------------------------------
+
+# Plain HTTP, and deliberately so rather than by oversight: www.gfex.com.cn
+# fails TLS hostname verification (its certificate does not cover the host),
+# so there is no verified HTTPS endpoint to switch to. Unlike DCE, these are
+# public static archives with no credentials on the wire.
+_GFEX_URL = 'http://www.gfex.com.cn/gfex/gfexfile/history/ALLFUTURES{year}_CSV.zip'
+_GFEX_HEADERS = {'Referer': 'http://www.gfex.com.cn/'}
+_GFEX_MIN_BYTES = 22  # minimum valid empty ZIP (EOCD record)
+_GFEX_DATE_COMPACT_RE = re.compile(r'^\d{8}$')
+
+_GFEX_HEADER_MAP = {
+    '交易日期': 'date',
+    '品种名称': 'variety_name',
+    '交割月份': 'delivery_month',
+    '合约代码': 'contract',
+    '前结算价': 'prev_settle',
+    '昨结算': 'prev_settle',
+    '开盘价': 'open',
+    '今开盘': 'open',
+    '最高价': 'high',
+    '最低价': 'low',
+    '收盘价': 'close',
+    '今收盘': 'close',
+    '结算价': 'settle',
+    '今结算': 'settle',
+    '涨跌': 'change1',
+    '涨跌1': 'change2',
+    '成交量': 'volume',
+    '成交量(手)': 'volume',
+    '持仓量': 'oi',
+    '持仓量(手)': 'oi',
+    '持仓量变化': 'oi_change',
+    '增减量': 'oi_change',
+    '成交额': 'turnover',
+    '成交额(万元)': 'turnover',
+}
+
+
+def _gfex_url(year: int) -> str:
+    return _GFEX_URL.format(year=year)
+
+
+def _validate_zip_bytes(payload: bytes, label: str) -> None:
+    """Verify ``payload`` is a readable, non-empty, CRC-valid ZIP archive."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as zf:
+            if not zf.namelist():
+                raise ValueError(f'Empty ZIP archive from {label}')
+            bad_member = zf.testzip()
+            if bad_member is not None:
+                raise ValueError(f'Corrupt ZIP member {bad_member!r} from {label}')
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f'Invalid ZIP archive from {label}: {exc}') from exc
+
+
+def _gfex_download(url: str, dest: str, headers: dict = None) -> None:
+    """Fetch a GFEX yearly ZIP into ``dest`` atomically after validating it."""
+    payload = _http_bytes(url, headers, min_bytes=_GFEX_MIN_BYTES)
+    _validate_zip_bytes(payload, url)
+    with _atomic_path(dest) as tmp_path:
+        with open(tmp_path, 'wb') as fh:
+            fh.write(payload)
+
+
+def _find_gfex_member(names: List[str], symbol: str, year: int) -> Optional[str]:
+    """Locate ``symbol``'s CSV inside a GFEX yearly ZIP archive."""
+    sym = symbol.upper()
+    target = f'{sym}FUTURES{year}.CSV'
+    for name in names:
+        if name.endswith('/'):
+            continue
+        if os.path.basename(name).upper() == target:
+            return name
+    fallback = re.compile(rf'^{re.escape(sym)}(?:FUTURES)?{year}\.csv$', re.IGNORECASE)
+    for name in names:
+        if name.endswith('/'):
+            continue
+        if fallback.match(os.path.basename(name)):
+            return name
+    return None
+
+
+def _read_gfex_csv(raw: bytes, symbol: str, label: str = '<gfex>') -> pd.DataFrame:
+    """Parse one per-product GFEX CSV member into a raw string DataFrame."""
+    if not raw.strip():
+        raise ValueError(f'Empty GFEX CSV: {label}')
+
+    text = raw.decode(_detect_encoding(raw), errors='replace')
+    lines = text.splitlines()
+    header_idx = next(
+        (i for i, line in enumerate(lines[:12]) if '交易日期' in line and ',' in line),
+        None,
+    )
+    if header_idx is None:
+        raise ValueError(f'No GFEX header found in {label}')
+
+    reader = csv.reader(io.StringIO('\n'.join(lines[header_idx:])))
+    headers = next(reader, None)
+    if not headers:
+        raise ValueError(f'No GFEX header found in {label}')
+    while headers and headers[-1].strip() == '':
+        headers.pop()
+    n_cols = len(headers)
+
+    rows = []
+    for parts in reader:
+        while parts and parts[-1].strip() == '':
+            parts.pop()
+        if len(parts) < 2:
+            continue
+        if len(parts) < n_cols:
+            parts.extend([''] * (n_cols - len(parts)))
+        rows.append([p.strip() for p in parts[:n_cols]])
+
+    if not rows:
+        raise ValueError(f'No rows parsed from {label}')
+
+    df = pd.DataFrame(rows, columns=headers, dtype=str)
+    df.columns = _normalize_columns(df.columns, _GFEX_HEADER_MAP)
+    df = df.loc[:, ~df.columns.str.match(r'^(Unnamed|$)')]
+    df = df.dropna(how='all')
+    if df.empty:
+        raise ValueError(f'No rows parsed from {label}')
+
+    if 'date' in df.columns:
+        df['date'] = df['date'].map(
+            lambda s: f'{s[:4]}-{s[4:6]}-{s[6:8]}'
+            if _GFEX_DATE_COMPACT_RE.match(s)
+            else s
+        )
+    if 'contract' in df.columns:
+        df['contract'] = df['contract'].str.replace(' ', '', regex=False).str.upper()
+        contract_re = re.compile(rf'^{re.escape(symbol.upper())}\d{{4}}$')
+        df = df[df['contract'].str.match(contract_re, na=False)]
+        if df.empty:
+            raise ValueError(f'No {symbol.upper()} contract rows parsed from {label}')
+
+    return df
+
+
+class _GfexSource(ExchangeSource):
+    """Guangzhou Futures Exchange yearly ZIP archives.
+
+    GFEX publishes one ZIP archive per calendar year
+    (``ALLFUTURES{year}_CSV.zip``) containing one CSV per listed product
+    (``{SYMBOL}FUTURES{year}.csv``). Because each archive is shared across
+    every GFEX product, syncing one product warms the cache for the rest, and
+    ``fingerprint()`` covers every cached year in ``self.years()`` so a past
+    year backfilled by another product still triggers a CSV rebuild.
+    """
+
+    exchange = 'GFEX'
+
+    def __init__(self, symbol: str, meta: dict, cache_dir: str) -> None:
+        super().__init__(symbol, meta, cache_dir)
+        self.year = datetime.now().year
+
+    def years(self) -> range:
+        return range(self.start_year, self.year + 1)
+
+    def cache_path(self, year: int) -> str:
+        return os.path.join(self.dir, f'ALLFUTURES{year}_CSV.zip')
+
+    def head_key(self) -> str:
+        return str(self.year)
+
+    def sync(self, force: bool = False) -> List[str]:
+        os.makedirs(self.dir, exist_ok=True)
+        self.failures = []
+        refreshed = []
+        for year in self.years():
+            path = self.cache_path(year)
+            is_current = year == self.year
+            if (
+                not force
+                and not is_current
+                and os.path.exists(path)
+                and os.path.getsize(path) >= _GFEX_MIN_BYTES
+                and datetime.fromtimestamp(os.path.getmtime(path)).year > year
+                and zipfile.is_zipfile(path)
+            ):
+                logger.info('GFEX %d cache hit, skip download.', year)
+                continue
+            url = _gfex_url(year)
+            try:
+                _gfex_download(url, path, _GFEX_HEADERS)
+                refreshed.append(str(year))
+                logger.info('GFEX %d Update Done.', year)
+            except (
+                NoDataForDate,
+                urllib.error.HTTPError,
+                OSError,
+                zipfile.BadZipFile,
+                *_TRANSIENT,
+            ) as exc:
+                if (
+                    os.path.exists(path)
+                    and os.path.getsize(path) >= _GFEX_MIN_BYTES
+                    and zipfile.is_zipfile(path)
+                ):
+                    self.failures.append(str(year))
+                    logger.warning(
+                        'GFEX %d Update Error (%s); keep existing cache.',
+                        year, exc,
+                    )
+                elif is_current and isinstance(exc, NoDataForDate):
+                    # Between New Year's Day and the year's first settlement
+                    # GFEX has not posted the archive yet. Nothing is cached,
+                    # so nothing can be stale -- last year's bars are complete.
+                    logger.info('GFEX %d not published yet.', year)
+                else:
+                    self.failures.append(str(year))
+                    logger.warning('GFEX %d Update Error (%s).', year, exc)
+        return refreshed
+
+    def fingerprint(self) -> Optional[str]:
+        digest = hashlib.sha256()
+        found = False
+        for year in self.years():
+            path = self.cache_path(year)
+            if not os.path.exists(path):
+                continue
+            found = True
+            digest.update(f'{year}:{_file_sha256(path)}\n'.encode('utf-8'))
+        return digest.hexdigest() if found else None
+
+    def load_bars(self) -> pd.DataFrame:
+        frames = []
+        for year in self.years():
+            path = self.cache_path(year)
+            if not os.path.exists(path):
+                logger.warning('%s does not exist, skipping ...', path)
+                continue
+            try:
+                with zipfile.ZipFile(path) as zf:
+                    member = _find_gfex_member(zf.namelist(), self.symbol, year)
+                    if member is None:
+                        logger.info(
+                            '%s has no %s file, skipping ...', path, self.symbol,
+                        )
+                        continue
+                    raw = zf.read(member)
+                frames.append(
+                    _clean_contract_bars(
+                        _read_gfex_csv(raw, self.symbol, f'{path}!{member}')
+                    )
+                )
+            except (OSError, zipfile.BadZipFile, ValueError, KeyError) as exc:
+                logger.warning('%s skipped (%s)', path, exc)
+                continue
+        if not frames:
+            raise ValueError(
+                f'No usable GFEX cache for {self.symbol}; '
+                f'run `python -m datafeed.data_update {self.symbol}` to download.'
+            )
+        return _dedupe_sorted(pd.concat(frames, ignore_index=True))
+
+
+# --------------------------------------------------------------------------
 # Dispatch
 # --------------------------------------------------------------------------
 
@@ -980,6 +1247,7 @@ _SOURCES: Dict[str, type] = {
     'CZCE': _CzceSource,
     'SHFE': _ShfeSource,
     'DCE': _DceSource,
+    'GFEX': _GfexSource,
 }
 
 

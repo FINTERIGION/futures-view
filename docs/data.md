@@ -1,6 +1,6 @@
 # Data Pipeline
 
-Downloads historical daily bars from `CZCE`, `SHFE`, and `DCE`, caches raw exchange payloads, and generates contract-level CSVs plus open-interest–weighted continuous series.
+Downloads historical daily bars from `CZCE`, `SHFE`, `DCE`, and `GFEX`, caches raw exchange payloads, and generates contract-level CSVs plus open-interest–weighted continuous series.
 
 ## CLI
 
@@ -15,13 +15,13 @@ python main.py data [symbols ...] [--force] [--rebuild-only]
 | `--rebuild-only` | `flag` | `False` | Rebuild CSVs from local `cache/` without network requests |
 
 - **Credentials**: `DCE` requires `DCE_API_KEY` and `DCE_SECRET` environment variables.
-- **Cache granularity**: `CZCE` caches 1 file/year; `SHFE` and `DCE` cache 1 payload/trading day.
+- **Cache granularity**: `CZCE` caches 1 file/product-year; `GFEX` caches 1 shared ZIP archive/year; `SHFE` and `DCE` cache 1 payload/trading day.
 
 ## Outputs
 
 | Path | Format | Usage |
 | --- | --- | --- |
-| `cache/{CZCE,SHFE,DCE}/` | Raw venue payloads | Local download cache |
+| `cache/{CZCE,SHFE,DCE,GFEX}/` | Raw venue payloads | Local download cache |
 | `data/{SYMBOL}.csv` | Daily contract bars (`open,high,low,close,settle,volume,oi`) | Order fills, roll execution, mark-to-market |
 | `data/{SYMBOL}_weighted.csv` | OI-weighted continuous daily series | Strategy signals (`SetupContext` / `BarContext`) and chart candles |
 
@@ -31,7 +31,7 @@ Loaded at import into `datafeed.products.PRODUCTS`. Managed via `list_products()
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `exchange` | `'CZCE' \| 'SHFE' \| 'DCE'` | Exchange adapter selector |
+| `exchange` | `'CZCE' \| 'SHFE' \| 'DCE' \| 'GFEX'` | Exchange adapter selector |
 | `name` / `name_zh` | `str` | English and Chinese display names |
 | `start_year` | `int` | Earliest year to fetch |
 | `multiplier` | `int \| float` | Contract multiplier (units per lot) |
