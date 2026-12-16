@@ -27,6 +27,12 @@ function commissionToDisplay(mode: CommissionMode, p: Product): string {
     : scaledToDisplay(p.costs.commission_per_lot ?? 0, 1)
 }
 
+function closeTodayToDisplay(mode: CommissionMode, p: Product): string {
+  const val = mode === 'rate' ? p.costs.close_today_rate : p.costs.close_today_per_lot
+  if (val === null || val === undefined) return ''
+  return mode === 'rate' ? scaledToDisplay(val, RATE_SCALE) : scaledToDisplay(val, 1)
+}
+
 export interface ProductFormState {
   code: string
   exchange: string
@@ -38,6 +44,7 @@ export interface ProductFormState {
   margin_rate: string
   commission_mode: CommissionMode
   commission_value: string
+  close_today_value: string
   main_months: number[]
   roll_lead_months: string
 }
@@ -54,6 +61,7 @@ function emptyForm(defaultExchange: string): ProductFormState {
     margin_rate: '12',
     commission_mode: 'rate',
     commission_value: '1.0',
+    close_today_value: '',
     main_months: [1, 5, 9],
     roll_lead_months: '1',
   }
@@ -72,6 +80,7 @@ function formFromProduct(p: Product): ProductFormState {
     margin_rate: marginToDisplay(p.costs.margin_rate),
     commission_mode: mode,
     commission_value: commissionToDisplay(mode, p),
+    close_today_value: closeTodayToDisplay(mode, p),
     main_months: [...p.roll.main_months].sort((a, b) => a - b),
     roll_lead_months: String(p.roll.lead_months),
   }
@@ -99,6 +108,8 @@ function toApiInput(form: ProductFormState): ProductInput {
   const tickSize = parseRequiredFloat(form.tick_size, 'tick_size')
   const marginPct = parseRequiredFloat(form.margin_rate, 'margin_rate')
   const commissionVal = parseRequiredFloat(form.commission_value, 'commission')
+  const ctTrimmed = form.close_today_value.trim()
+  const closeTodayVal = ctTrimmed === '' ? null : parseRequiredFloat(ctTrimmed, 'close_today')
   const rollLead = parseRequiredInt(form.roll_lead_months, 'roll_lead_months')
   if (form.main_months.length === 0) {
     throw new Error('main_months must not be empty')
@@ -113,6 +124,10 @@ function toApiInput(form: ProductFormState): ProductInput {
     margin_rate: marginPct / PERCENT_SCALE,
     commission_rate: form.commission_mode === 'rate' ? commissionVal / RATE_SCALE : null,
     commission_per_lot: form.commission_mode === 'per_lot' ? commissionVal : null,
+    close_today_rate:
+      form.commission_mode === 'rate' && closeTodayVal !== null ? closeTodayVal / RATE_SCALE : null,
+    close_today_per_lot:
+      form.commission_mode === 'per_lot' && closeTodayVal !== null ? closeTodayVal : null,
     main_months: form.main_months,
     roll_lead_months: rollLead,
   }

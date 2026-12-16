@@ -30,7 +30,7 @@ export const alertPreviewStore = {
 }
 
 export function previewKey(entry: AlertMonitor, symbols: string[]): string {
-  return `${entry.id}::${symbols.join(',')}::${JSON.stringify(entry.params)}`
+  return `${entry.id}::${symbols.join(',')}::${JSON.stringify(entry.params)}::${entry.cash ?? 100000}::${entry.start ?? ''}`
 }
 
 export function resetAlertPreviewState() {

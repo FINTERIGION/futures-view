@@ -9,11 +9,14 @@ module.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Dict, List, Optional
+from dataclasses import dataclass, field
+import threading
+from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+
+from .series import adjusted_ohlc as _adjusted_ohlc, term_structure_carry as _term_structure_carry
 
 OHLCV_COLS = ['open', 'high', 'low', 'close', 'settle', 'oi', 'volume']
 
@@ -40,6 +43,9 @@ class ProductPanel:
     contracts: Dict[str, ContractSeries]
     contract_by_bar: np.ndarray         # object[n_bars]; '' where no contract has a live print
     first_bar: int                      # bar index of the product's listing date
+    oi_roll_pending: Optional[dict] = None
+    _derived_cache: Dict[tuple, Any] = field(default_factory=dict, repr=False, compare=False)
+    _derived_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     def is_listed(self, i: int) -> bool:
         return i >= self.first_bar
@@ -52,6 +58,39 @@ class ProductPanel:
 
     def can_trade(self, i: int) -> bool:
         return self.is_listed(i) and self.has_session(i) and bool(self.active_contract(i))
+
+    def adjusted_ohlc(self, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
+        """Cached roll-adjusted OHLC dict; returns fresh copies so callers cannot mutate cache."""
+        key = ('adjusted_ohlc', anchor)
+        with self._derived_lock:
+            cached = self._derived_cache.get(key)
+        if cached is None:
+            computed = _adjusted_ohlc(self, anchor=anchor)
+            with self._derived_lock:
+                cached = self._derived_cache.setdefault(key, computed)
+        return {k: v.copy() for k, v in cached.items()}
+
+    def carry(
+        self,
+        dates: np.ndarray,
+        *,
+        min_months: int = 1,
+        max_months: int = 14,
+    ) -> np.ndarray:
+        """Cached causal annualized near-vs-far log carry; returns a fresh copy."""
+        n = len(dates)
+        first_d = int(dates[0].astype('int64')) if n else 0
+        last_d = int(dates[-1].astype('int64')) if n else 0
+        key = ('carry', n, first_d, last_d, int(min_months), int(max_months))
+        with self._derived_lock:
+            cached = self._derived_cache.get(key)
+        if cached is None:
+            computed = _term_structure_carry(
+                self, dates, min_months=min_months, max_months=max_months,
+            )
+            with self._derived_lock:
+                cached = self._derived_cache.setdefault(key, computed)
+        return cached.copy()
 
 
 @dataclass
@@ -114,4 +153,5 @@ def _build_panel(symbol: str, bundle: dict, calendar: pd.DatetimeIndex) -> Produ
         contracts=contracts,
         contract_by_bar=contract_by_bar,
         first_bar=first_bar,
+        oi_roll_pending=bundle.get('oi_roll_pending'),
     )

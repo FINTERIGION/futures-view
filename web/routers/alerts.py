@@ -10,13 +10,14 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-from core.alert import run_alert_snapshot
+from core.alert import DEFAULT_ALERT_CASH, run_alert_snapshot
 from core.params import validated_overrides
 from datafeed.products import require_products
 from strategies import load_registered_strategy
 
 from web import store
 from web.alert_service import (
+    ALERT_REPLAY_START,
     compute_next_run,
     get_schedule,
     mask_channel,
@@ -80,10 +81,15 @@ def start_alert_preview(body: AlertPreviewRequest):
         mon = store.get_alert_monitor(monitor_id)
         if mon is None:
             return False
+        mon_cash = float(mon.get('cash') if mon.get('cash') is not None else DEFAULT_ALERT_CASH)
+        mon_start = (mon.get('start') or '').strip() or ALERT_REPLAY_START
+        body_start = (body.start or '').strip() or ALERT_REPLAY_START
         return (
             mon['strategy'] == body.strategy
             and mon['symbols'] == symbols
             and (mon.get('params') or {}) == params
+            and abs(mon_cash - float(body.cash)) < 1e-6
+            and mon_start == body_start
         )
 
     def run(job):
@@ -93,7 +99,7 @@ def start_alert_preview(body: AlertPreviewRequest):
             market = market_cache.get(symbols, body.start or '', body.end or '')
             job.progress = 0.3
             job.message = f'Previewing {strategy_cls.__name__}'
-            snapshot = run_alert_snapshot(market, strategy_cls, params)
+            snapshot = run_alert_snapshot(market, strategy_cls, params, cash=body.cash)
             if _monitor_still_matches():
                 store.record_alert_monitor_result(monitor_id, snapshot=snapshot)
             job.progress = 1.0
@@ -147,6 +153,8 @@ def import_monitors(body: AlertMonitorImportRequest):
                 strategy=item.strategy,
                 symbols=symbols,
                 params=params,
+                cash=item.cash,
+                start=item.start,
                 notify_enabled=item.notify_enabled,
                 created_at=created_at,
             )
@@ -171,6 +179,8 @@ def create_monitor(body: AlertMonitorRequest):
         strategy=body.strategy,
         symbols=symbols,
         params=params,
+        cash=body.cash,
+        start=body.start,
         notify_enabled=body.notify_enabled,
     )
     return jsonable(row)
@@ -188,10 +198,13 @@ def update_monitor(monitor_id: str, body: AlertMonitorRequest):
     except (KeyError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
+    existing_cash = float(existing.get('cash') if existing.get('cash') is not None else DEFAULT_ALERT_CASH)
     changed = (
         existing['strategy'] != body.strategy
         or existing['symbols'] != symbols
         or existing['params'] != params
+        or abs(existing_cash - float(body.cash)) >= 1e-6
+        or (existing.get('start') or None) != (body.start or None)
     )
     row = store.update_alert_monitor(
         monitor_id,
@@ -199,6 +212,8 @@ def update_monitor(monitor_id: str, body: AlertMonitorRequest):
         strategy=body.strategy,
         symbols=symbols,
         params=params,
+        cash=body.cash,
+        start=body.start,
         notify_enabled=body.notify_enabled,
         clear_snapshot=changed,
     )

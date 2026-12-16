@@ -14,6 +14,7 @@ const SECONDARY_KEYS = [
   'expectancy',
 ] as const
 const FLAG_KEYS = ['n_forced_liquidations', 'n_rejected_orders'] as const
+const OPTIONAL_FLAG_KEYS = ['n_limit_blocks', 'n_liquidity_skips'] as const
 
 const HEADLINE_KEYS: string[] = [...PRIMARY_KEYS, ...SECONDARY_KEYS, ...FLAG_KEYS]
 
@@ -61,7 +62,10 @@ export function MetricStats({
         </div>
 
         <div className="kpi-flags">
-          {FLAG_KEYS.map((key) => {
+          {[
+            ...FLAG_KEYS,
+            ...OPTIONAL_FLAG_KEYS.filter((key) => typeof metrics[key] === 'number' && (metrics[key] as number) > 0),
+          ].map((key) => {
             const raw = metrics[key]
             const alert = typeof raw === 'number' && raw > 0
             return (

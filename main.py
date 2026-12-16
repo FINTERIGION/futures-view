@@ -158,8 +158,12 @@ def _print_summary(metrics: dict, log_path: str) -> None:
         f"  Losing Trades       : {metrics.get('n_losing', 0):>14}",
         f"  Forced Liquidations : {metrics.get('n_forced_liquidations', 0):>14}",
         f"  Rejected Orders     : {metrics.get('n_rejected_orders', 0):>14}",
-        sep,
     ]
+    if metrics.get('n_limit_blocks'):
+        lines.append(f"  Limit-Lock Blocks   : {metrics.get('n_limit_blocks', 0):>14}")
+    if metrics.get('n_liquidity_skips'):
+        lines.append(f"  Liquidity Skips     : {metrics.get('n_liquidity_skips', 0):>14}")
+    lines.append(sep)
     for symbol, stats in metrics.get('by_symbol', {}).items():
         lines.append(
             f"  {symbol:5} n={stats['n_trades']:3d}  win_rate={stats['win_rate']:6.2f}%  "
@@ -219,15 +223,31 @@ def cmd_backtest(args) -> dict:
     logger.info('  Products : %s', ', '.join(symbols))
     logger.info('  Strategy : %s  [%s -> %s]', strategy_name, args.start, args.end)
     logger.info('  Slippage : %s', 'off' if not args.slippage else f'{args.slippage:g} ticks')
+    logger.info(
+        '  Execution: roll=%s  limit_lock=%s  min_volume=%s',
+        args.roll_mode,
+        'off' if not args.limit_lock else f'{args.limit_lock * 100:.2f}%',
+        'off' if not args.min_volume else f'{args.min_volume:g}',
+    )
     logger.info('=' * 60)
 
     logger.info('[1/3] Loading data ...')
     dm = DataManager(symbols=symbols, update=args.update_data)
-    universe = dm.get_universe_bundle(start_date=args.start, end_date=args.end)
+    universe = dm.get_universe_bundle(
+        start_date=args.start, end_date=args.end, roll_mode=args.roll_mode,
+    )
     market = build_market_data(universe)
 
     logger.info('[2/3] Running backtest ...')
-    outcome = run_single_backtest(market, strategy_cls, params, args.cash, args.slippage)
+    outcome = run_single_backtest(
+        market,
+        strategy_cls,
+        params,
+        args.cash,
+        args.slippage,
+        limit_lock_pct=args.limit_lock,
+        min_volume=args.min_volume,
+    )
     result, metrics = outcome['result'], outcome['metrics']
 
     os.makedirs(args.results_dir, exist_ok=True)
@@ -442,6 +462,30 @@ def _non_negative_slippage(value: str) -> float:
     return slip
 
 
+def _limit_lock_fraction(value: str) -> float:
+    try:
+        pct = float(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f'limit-lock must be a number, got {value!r}') from e
+    if not math.isfinite(pct) or not (0.0 <= pct < 1.0):
+        raise argparse.ArgumentTypeError(
+            f'limit-lock must be in [0, 1) (e.g. 0.035), got {value!r}'
+        )
+    return pct
+
+
+def _non_negative_volume(value: str) -> float:
+    try:
+        vol = float(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f'min-volume must be a number, got {value!r}') from e
+    if not math.isfinite(vol) or vol < 0.0:
+        raise argparse.ArgumentTypeError(
+            f'min-volume must be greater than or equal to 0, got {value!r}'
+        )
+    return vol
+
+
 def _add_data_args(p) -> None:
     p.add_argument('--symbols', nargs='+', default=list(DEFAULT_SYMBOLS),
                     help=f'Products to load (default: {" ".join(DEFAULT_SYMBOLS)}; '
@@ -452,6 +496,12 @@ def _add_data_args(p) -> None:
                     help='Initial cash (CNY); must be greater than 0')
     p.add_argument('--slippage', type=_non_negative_slippage, default=DEFAULT_SLIPPAGE,
                     help="Fill slippage in ticks, zero or more, scaled per product by products.py's tick_size")
+    p.add_argument('--roll-mode', choices=('calendar', 'oi'), default='calendar',
+                    help="Contract roll mode: 'calendar' (default) or causal 'oi' overtake")
+    p.add_argument('--limit-lock', type=_limit_lock_fraction, default=0.0,
+                    help='One-tick limit-up/down lock threshold in [0, 1) (default: 0, disabled; e.g. 0.035)')
+    p.add_argument('--min-volume', type=_non_negative_volume, default=0.0,
+                    help='Minimum contract session volume for non-reducing entries (default: 0, disabled)')
     p.add_argument('--update-data', action='store_true',
                     help='Refresh exchange data before running')
 

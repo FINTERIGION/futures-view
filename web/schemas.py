@@ -17,6 +17,8 @@ from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from core.alert import DEFAULT_ALERT_CASH
+
 
 class ProductIn(BaseModel):
     exchange: str
@@ -28,6 +30,8 @@ class ProductIn(BaseModel):
     margin_rate: Optional[float] = None
     commission_rate: Optional[float] = None
     commission_per_lot: Optional[float] = None
+    close_today_rate: Optional[float] = None
+    close_today_per_lot: Optional[float] = None
     main_months: Optional[List[int]] = None
     roll_lead_months: Optional[int] = None
 
@@ -95,6 +99,15 @@ class BacktestRequest(BaseModel):
     )
     slippage: float = _SLIPPAGE
     params: Dict[str, object] = Field(default_factory=dict)
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
+    limit_lock_pct: float = Field(
+        default=0.0, ge=0.0, lt=1.0, allow_inf_nan=False,
+        description='One-tick limit-up/down lock threshold (e.g. 0.035); 0 disables the guard.',
+    )
+    min_volume: float = Field(
+        default=0.0, ge=0.0, allow_inf_nan=False,
+        description='Minimum execution-contract session volume required for non-reducing entries; 0 disables.',
+    )
 
     @field_validator('start', 'end')
     @classmethod
@@ -123,6 +136,10 @@ class AlertPreviewRequest(BaseModel):
     strategy: str
     symbols: List[str]
     params: Dict[str, object] = Field(default_factory=dict)
+    cash: float = Field(
+        default=DEFAULT_ALERT_CASH, gt=0, allow_inf_nan=False,
+        description='Reference account equity (CNY) for capital-aware sizing and margin checks.',
+    )
     start: Optional[str] = None
     end: Optional[str] = None
     monitor_id: Optional[str] = None
@@ -132,8 +149,11 @@ class AlertPreviewRequest(BaseModel):
     def _iso_date(cls, value: Optional[str]) -> Optional[str]:
         if value is None:
             return None
+        text = value.strip()
+        if not text:
+            return None
         try:
-            return datetime.date.fromisoformat(value.strip()).isoformat()
+            return datetime.date.fromisoformat(text).isoformat()
         except ValueError:
             raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
 
@@ -153,7 +173,25 @@ class AlertMonitorRequest(BaseModel):
     strategy: str = Field(min_length=1, max_length=120)
     symbols: List[str] = Field(min_length=1)
     params: Dict[str, object] = Field(default_factory=dict)
+    cash: float = Field(
+        default=DEFAULT_ALERT_CASH, gt=0, allow_inf_nan=False,
+        description='Reference account equity (CNY) used during alert replay.',
+    )
+    start: Optional[str] = None
     notify_enabled: bool = True
+
+    @field_validator('start')
+    @classmethod
+    def _iso_start(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
 
 
 class AlertMonitorImportItem(BaseModel):
@@ -162,8 +200,23 @@ class AlertMonitorImportItem(BaseModel):
     strategy: str = Field(min_length=1, max_length=120)
     symbols: List[str] = Field(default_factory=list)
     params: Dict[str, object] = Field(default_factory=dict)
+    cash: float = Field(default=DEFAULT_ALERT_CASH, gt=0, allow_inf_nan=False)
+    start: Optional[str] = None
     notify_enabled: bool = True
     created_at: Optional[float] = Field(default=None, allow_inf_nan=False)
+
+    @field_validator('start')
+    @classmethod
+    def _iso_start(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
 
 
 class AlertMonitorImportRequest(BaseModel):

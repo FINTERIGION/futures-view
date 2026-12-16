@@ -38,7 +38,21 @@ logger = logging.getLogger(__name__)
 
 Expiry = Tuple[int, int]  # (year, month)
 
+ROLL_MODES = ('calendar', 'oi')
+
 _CONTRACT_RE = re.compile(r'^[A-Za-z]+(\d+)$')
+
+
+def normalize_roll_mode(mode: Optional[str]) -> str:
+    """Validate and normalize a roll mode selector (``'calendar'`` or ``'oi'``)."""
+    if mode is None:
+        return 'calendar'
+    norm = str(mode).strip().lower()
+    if not norm:
+        return 'calendar'
+    if norm not in ROLL_MODES:
+        raise ValueError(f"Unsupported roll_mode {mode!r}; expected one of {ROLL_MODES}")
+    return norm
 
 
 def normalize_contract_code(code) -> str:
@@ -255,6 +269,184 @@ def build_date_contract_map(
 
         mapping[dt] = code
 
+    return mapping
+
+
+def build_oi_contract_map(
+    trading_index: Iterable,
+    contracts_df: pd.DataFrame,
+    *,
+    warn: bool = True,
+    listed_from=None,
+    main_months: Iterable[int] = DEFAULT_MAIN_MONTHS,
+    lead_months: int = DEFAULT_ROLL_LEAD_MONTHS,
+    confirm_days: int = 2,
+    return_pending: bool = False,
+):
+    """Map each trading date to the OI-dominant main contract (strictly causal).
+
+    Rules:
+      1. Forward-only & monotonic across ``main_months``: once rolled onto a
+         later contract, never ping-pongs back to an earlier expiry.
+      2. Hard calendar deadline: if ``roll_date(cur_exp, lead_months) <= dt``,
+         rolls immediately on ``dt`` to the highest-OI valid main contract so a
+         position is never carried into delivery month.
+      3. Strictly causal OI overtake: when a strictly later valid main contract
+         holds higher ``oi`` than the active contract (with positive ``volume``)
+         for ``confirm_days`` consecutive sessions ending at day ``t``'s close,
+         the switch takes effect at day ``t+1``'s OPEN — day ``t`` itself never
+         looks ahead at day ``t``'s close OI.
+      4. When ``return_pending=True``, returns ``(mapping, pending_roll)``, where
+         ``pending_roll`` is ``{'from_contract': ..., 'to_contract': ...}`` if
+         an OI overtake finished confirming on the final session of
+         ``trading_index`` (else ``None``).
+    """
+    months = normalize_main_months(main_months)
+    months_set = set(months)
+    lead = int(lead_months)
+    req_days = max(1, int(confirm_days))
+    if contracts_df.empty:
+        raise ValueError("contracts_df is empty; cannot build an OI roll calendar")
+
+    index = pd.DatetimeIndex(pd.to_datetime(list(trading_index))).normalize()
+    df = annotate_expiries(contracts_df)
+    if df.empty:
+        raise ValueError("contracts_df has no parsable contract expiries")
+
+    colliding = colliding_codes(df, index.min(), index.max()) if len(index) else set()
+    listed = pd.Timestamp(listed_from).normalize() if listed_from is not None else None
+
+    oi_vals = (
+        pd.to_numeric(df['oi'], errors='coerce').fillna(0.0)
+        if 'oi' in df.columns
+        else pd.Series(0.0, index=df.index)
+    )
+    vol_vals = (
+        pd.to_numeric(df['volume'], errors='coerce').fillna(0.0)
+        if 'volume' in df.columns
+        else pd.Series(0.0, index=df.index)
+    )
+
+    avail_by_date: Dict[Hashable, Dict[Expiry, Tuple[str, float, float]]] = {}
+    last_seen: Dict[Expiry, pd.Timestamp] = {}
+    for expiry, code, dt, oi, vol in zip(
+        df['expiry'], df['contract'], df['date'], oi_vals, vol_vals,
+    ):
+        if expiry[1] not in months_set:
+            continue
+        name = contract_feed_name(code, expiry, colliding)
+        day_dict = avail_by_date.setdefault(dt, {})
+        prev = day_dict.get(expiry)
+        if prev is None or oi > prev[1]:
+            day_dict[expiry] = (name, float(oi), float(vol))
+        seen = last_seen.get(expiry)
+        if seen is None or dt > seen:
+            last_seen[expiry] = dt
+
+    def _pick_best(day_map: Dict[Expiry, Tuple[str, float, float]], candidates: list) -> Expiry:
+        if any(day_map[e][1] > 0 for e in candidates):
+            return max(candidates, key=lambda e: (day_map[e][1], -e[0], -e[1]))
+        return min(candidates)
+
+    mapping: Dict[Hashable, str] = {}
+    cur_exp: Optional[Expiry] = None
+    cur_code: Optional[str] = None
+    scheduled_next: Optional[Tuple[Expiry, str]] = None
+    streak_exp: Optional[Expiry] = None
+    streak_count = 0
+    warned_expiries = set()
+
+    for dt in index:
+        if listed is not None and dt < listed:
+            continue
+        day_map = avail_by_date.get(dt)
+        cal_exp = target_expiry(dt, months, lead)
+
+        if not day_map:
+            if warn and cal_exp not in warned_expiries:
+                logger.warning(
+                    "%s: no print for %s-%02d or any later main contract, skipping session",
+                    dt.date(), cal_exp[0], cal_exp[1],
+                )
+                warned_expiries.add(cal_exp)
+            continue
+
+        valid_exps = sorted(exp for exp in day_map if exp >= cal_exp)
+        if not valid_exps:
+            if warn and cal_exp not in warned_expiries:
+                logger.warning(
+                    "%s: no print for %s-%02d or any later main contract, skipping session",
+                    dt.date(), cal_exp[0], cal_exp[1],
+                )
+                warned_expiries.add(cal_exp)
+            continue
+
+        # 1. Apply any causal OI switch confirmed by a previous session's close.
+        if scheduled_next is not None:
+            nxt_exp, _ = scheduled_next
+            if nxt_exp in day_map and nxt_exp >= cal_exp:
+                cur_exp = nxt_exp
+                cur_code = day_map[nxt_exp][0]
+                scheduled_next = None
+                streak_exp = None
+                streak_count = 0
+
+        # 2. Initialize, enforce hard calendar deadline, or advance past finished contract.
+        if cur_exp is None:
+            cur_exp = _pick_best(day_map, valid_exps)
+            cur_code = day_map[cur_exp][0]
+        elif cur_exp < cal_exp:
+            later_valid = [e for e in valid_exps if e > cur_exp]
+            cur_exp = _pick_best(day_map, later_valid or valid_exps)
+            cur_code = day_map[cur_exp][0]
+            scheduled_next = None
+            streak_exp = None
+            streak_count = 0
+        elif cur_exp not in day_map:
+            if last_seen.get(cur_exp, dt) < dt:
+                later_valid = [e for e in valid_exps if e > cur_exp]
+                if not later_valid:
+                    continue
+                cur_exp = _pick_best(day_map, later_valid)
+                cur_code = day_map[cur_exp][0]
+                scheduled_next = None
+                streak_exp = None
+                streak_count = 0
+            else:
+                # Active contract is still alive, simply dark today.
+                continue
+        else:
+            cur_code = day_map[cur_exp][0]
+
+        mapping[dt] = cur_code
+
+        # 3. End-of-day causal OI overtake detection for NEXT session.
+        cur_oi = day_map[cur_exp][1]
+        challengers = [
+            e for e in valid_exps
+            if e > cur_exp and day_map[e][1] > cur_oi and day_map[e][2] > 0
+        ]
+        if challengers:
+            best_ch = max(challengers, key=lambda e: (day_map[e][1], -e[0], -e[1]))
+            if best_ch == streak_exp:
+                streak_count += 1
+            else:
+                streak_exp = best_ch
+                streak_count = 1
+            if streak_count >= req_days:
+                scheduled_next = (best_ch, day_map[best_ch][0])
+        else:
+            streak_exp = None
+            streak_count = 0
+
+    pending_after_last = None
+    if scheduled_next is not None and cur_code is not None and scheduled_next[1] != cur_code:
+        pending_after_last = {
+            'from_contract': cur_code,
+            'to_contract': scheduled_next[1],
+        }
+    if return_pending:
+        return mapping, pending_after_last
     return mapping
 
 

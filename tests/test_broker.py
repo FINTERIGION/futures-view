@@ -207,3 +207,47 @@ def test_can_afford_accounts_for_commission_and_open_gap_while_allowing_closes()
     assert b.can_afford('SA', 'SA509', -2, 700.0)
     assert b.can_afford('SA', 'SA509', -1, 700.0)
 
+
+def test_close_today_commission_applies_only_to_same_bar_opened_lots():
+    from datafeed.products import PRODUCTS
+
+    # 1. Rate-mode product with 0.0 close-today fee (typical SHFE/INE rule).
+    PRODUCTS['ZZ_FREE'] = {
+        'exchange': 'SHFE', 'name': 'FreeCT', 'name_zh': '免平今', 'start_year': 2020,
+        'multiplier': 10.0, 'tick_size': 1.0, 'margin_rate': 0.1,
+        'commission_rate': 0.001, 'close_today_rate': 0.0,
+    }
+    # 2. Per-lot product with 3x close-today surcharge (e.g. 2 CNY regular, 6 CNY close-today).
+    PRODUCTS['ZZ_SUR'] = {
+        'exchange': 'CZCE', 'name': 'SurCT', 'name_zh': '高平今', 'start_year': 2020,
+        'multiplier': 10.0, 'tick_size': 1.0, 'margin_rate': 0.1,
+        'commission_per_lot': 2.0, 'close_today_per_lot': 6.0,
+    }
+    try:
+        b = Broker(100_000.0)
+        # Open 2 on bar 0 -> pays regular rate: 2 * 1000 * 10 * 0.001 = 20.0
+        f_open = b.fill('ZZ_FREE', 'ZZ2509', 2, 1000.0, 0, D)
+        assert f_open.commission == pytest.approx(20.0)
+        # Close 1 on the SAME bar 0 -> free close-today (0.0)
+        f_ct = b.fill('ZZ_FREE', 'ZZ2509', -1, 1000.0, 0, D)
+        assert f_ct.commission == pytest.approx(0.0)
+        # Close remaining 1 on NEXT bar 1 -> overnight close pays regular rate (10.0)
+        f_yn = b.fill('ZZ_FREE', 'ZZ2509', -1, 1000.0, 1, D)
+        assert f_yn.commission == pytest.approx(10.0)
+
+        # Mixed overnight + intraday lots with surcharge:
+        # Bar 0: open 1 lot -> regular 2.0
+        b2 = Broker(100_000.0)
+        assert b2.fill('ZZ_SUR', 'ZZ2509', 1, 100.0, 0, D).commission == pytest.approx(2.0)
+        # Bar 1: add 2 lots -> regular 4.0 (today_opened=2 on bar 1)
+        assert b2.fill('ZZ_SUR', 'ZZ2509', 2, 100.0, 1, D).commission == pytest.approx(4.0)
+        # Bar 1: flip -4 lots -> closes 3 (2 close-today @6 + 1 overnight @2) + opens 1 short @2 = 16.0
+        assert b2.fill('ZZ_SUR', 'ZZ2509', -4, 100.0, 1, D).commission == pytest.approx(16.0)
+        # New short leg has today_opened=1 on bar 1
+        assert b2.positions[('ZZ_SUR', 'ZZ2509')].today_opened == 1
+        assert b2.positions[('ZZ_SUR', 'ZZ2509')].today_bar == 1
+    finally:
+        PRODUCTS.pop('ZZ_FREE', None)
+        PRODUCTS.pop('ZZ_SUR', None)
+
+

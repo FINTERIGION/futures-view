@@ -97,6 +97,21 @@ describe('opening a past run from the workspace history tab', () => {
     // comes from /products/{code}/bars, so the chart is still on screen.
     expect(screen.getAllByTestId('chart').length).toBeGreaterThan(0)
   })
+
+  it('wraps long symbol lists inside the history table cell instead of keeping them on one unwrapped line', async () => {
+    const many = ['A', 'AL', 'AO', 'AP', 'B', 'BR', 'BU', 'C', 'CF', 'CJ', 'EB', 'EG', 'FG', 'FU', 'HC']
+    vi.mocked(runsApi.list).mockResolvedValue([runRow('run-many', many), runRow('run-empty', [])])
+    renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&tab=runs' })
+
+    const [, manyRow, emptyRow] = await screen.findAllByRole('row')
+    const manySymbolsCell = manyRow.querySelectorAll('td')[1]
+    expect(manySymbolsCell).toHaveClass('col-wrap')
+    expect(manySymbolsCell.querySelector('.col-wrap-content')).toHaveTextContent(many.join(', '))
+
+    const emptySymbolsCell = emptyRow.querySelectorAll('td')[1]
+    expect(emptySymbolsCell).toHaveClass('col-wrap')
+    expect(emptySymbolsCell).toHaveTextContent('—')
+  })
 })
 
 describe('driving the workspace from the keyboard', () => {

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { errorMessage } from '../api/client'
 import { backtestApi, runsApi, strategiesApi } from '../api/endpoints'
-import type { RunDetail } from '../api/types'
+import type { RollMode, RunDetail } from '../api/types'
 import { effectiveParams, seedParamDraft, type ParamFieldErrors } from '../chart/indicatorParams'
 import { Icon } from '../components/Icon'
 import { JobProgress } from '../components/JobProgress'
@@ -41,6 +41,9 @@ export interface BacktestFieldsPrefill {
   end?: string
   cash?: number
   slippage?: number
+  roll_mode?: RollMode
+  limit_lock_pct?: number
+  min_volume?: number
   params?: Record<string, unknown>
 }
 
@@ -53,7 +56,7 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
   const toast = useToast()
   const [error, setError] = useState<string | null>(null)
   const [submitting, setSubmitting] = useState(false)
-  const { universe, toggleUniverse, setSidebarOpen, runId, setRunId, prefillAlert } = useWorkspace()
+  const { universe, setUniverse, toggleUniverse, setSidebarOpen, runId, setRunId, prefillAlert } = useWorkspace()
 
   const [initialPrefill] = useState<BacktestFieldsPrefill | undefined>(prefill)
 
@@ -75,6 +78,23 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
   const [end, setEnd] = useStickyState('end', sharedFormDefaults.end, initialPrefill?.end)
   const [cash, setCash] = useStickyState('cash', sharedFormDefaults.cash, initialPrefill?.cash)
   const [slippage, setSlippage] = useStickyState('slippage', sharedFormDefaults.slippage, initialPrefill?.slippage)
+  const [rollMode, setRollMode] = useStickyState<RollMode>(
+    'rollMode',
+    'calendar',
+    initialPrefill?.roll_mode,
+  )
+  const [limitLockPercent, setLimitLockPercent] = useStickyState<number>(
+    'limitLockPercent',
+    0,
+    initialPrefill?.limit_lock_pct !== undefined
+      ? Number((initialPrefill.limit_lock_pct * 100).toFixed(4))
+      : undefined,
+  )
+  const [minVolume, setMinVolume] = useStickyState<number>(
+    'minVolume',
+    0,
+    initialPrefill?.min_volume,
+  )
   const [prefilledParams] = useState(() => mergedStrategyParams(initialPrefill))
   const [strategyParams, setStrategyParams] = useStickyState<StrategyParamMap>('strategyParams', {}, prefilledParams)
   const paramMap = asParamMap(strategyParams)
@@ -85,6 +105,13 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
   const slippageValid = typeof slippage === 'number' && Number.isFinite(slippage) && slippage >= 0
   const cashValid = typeof cash === 'number' && Number.isFinite(cash) && cash > 0
   const windowValid = start !== '' && end !== '' && start <= end
+  const limitLockValid =
+    typeof limitLockPercent === 'number' &&
+    Number.isFinite(limitLockPercent) &&
+    limitLockPercent >= 0 &&
+    limitLockPercent < 100
+  const minVolumeValid =
+    typeof minVolume === 'number' && Number.isFinite(minVolume) && minVolume >= 0
 
   useEffect(() => {
     const firstRunnable = strategies?.find((s) => s.errors.length === 0)
@@ -154,6 +181,8 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
     slippageValid &&
     cashValid &&
     windowValid &&
+    limitLockValid &&
+    minVolumeValid &&
     parsedParams.ok
 
   const canSendToAlert = Boolean(strategyKey) && !strategyBroken && universe.length > 0 && parsedParams.ok
@@ -173,9 +202,13 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
                 ? t('common.cashNotPositive')
                 : !windowValid
                   ? t('common.windowInverted')
-                  : !parsedParams.ok
-                    ? t('backtest.fixParams')
-                    : null
+                  : !limitLockValid
+                    ? t('backtest.limitLockInvalid')
+                    : !minVolumeValid
+                      ? t('backtest.minVolumeInvalid')
+                      : !parsedParams.ok
+                        ? t('backtest.fixParams')
+                        : null
 
   const runBacktest = async () => {
     if (!parsedParams.ok || submitting) return
@@ -190,6 +223,9 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
         cash,
         slippage,
         params: parsedParams.params,
+        roll_mode: rollMode,
+        limit_lock_pct: limitLockPercent / 100,
+        min_volume: minVolume,
       })
       lifecycle.trackBacktestRun(run_id)
       job.start(job_id)
@@ -233,6 +269,7 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
             paramErrors={parsedParams.errors}
             universe={universe}
             onToggleUniverse={toggleUniverse}
+            onApplyRecommended={(syms) => setUniverse([...syms])}
             onManageUniverse={() => setSidebarOpen(true)}
             start={start}
             onStartChange={setStart}
@@ -242,15 +279,25 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
             onCashChange={setCash}
             slippage={slippage}
             onSlippageChange={setSlippage}
+            rollMode={rollMode}
+            onRollModeChange={setRollMode}
+            limitLockPercent={limitLockPercent}
+            onLimitLockPercentChange={setLimitLockPercent}
+            minVolume={minVolume}
+            onMinVolumeChange={setMinVolume}
             slippageValid={slippageValid}
             cashValid={cashValid}
             windowValid={windowValid}
+            limitLockValid={limitLockValid}
+            minVolumeValid={minVolumeValid}
           />
 
           {error && <div className="hint-banner warning">{error}</div>}
           {!slippageValid && <div className="hint-banner warning">{t('common.slippageNegative')}</div>}
           {!cashValid && <div className="hint-banner warning">{t('common.cashNotPositive')}</div>}
           {!windowValid && <div className="hint-banner warning">{t('common.windowInverted')}</div>}
+          {!limitLockValid && <div className="hint-banner warning">{t('backtest.limitLockInvalid')}</div>}
+          {!minVolumeValid && <div className="hint-banner warning">{t('backtest.minVolumeInvalid')}</div>}
 
           {job.state && (
             <div className="job-progress-block">
@@ -297,6 +344,8 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
                   strategy: strategyKey,
                   symbols: [...universe],
                   params: parsedParams.params,
+                  cash: cashValid ? cash : undefined,
+                  start: start || undefined,
                 })
               }}
             >

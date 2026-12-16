@@ -129,3 +129,59 @@ def test_build_map_never_falls_back_to_expired_or_past_roll_contract():
     assert pd.Timestamp('2025-04-02') not in mapping
 
 
+def test_build_oi_contract_map_is_causal_monotonic_and_honors_calendar_deadline():
+    from datafeed.roll_calendar import build_oi_contract_map
+
+    # 6 sessions in March 2025 (before April 1 calendar deadline for SA2505).
+    dates = pd.to_datetime([
+        '2025-03-10', '2025-03-11', '2025-03-12', '2025-03-13', '2025-03-14', '2025-03-17',
+    ])
+    rows = []
+    # SA2505 starts dominant; SA2509 overtakes OI on Mar 11 and Mar 12 (2 confirm days),
+    # so the causal switch takes effect on Mar 13 (NOT Mar 11 or Mar 12!).
+    # On Mar 14 SA2505 temporarily regains higher OI, but monotonic forward-only must NOT roll back.
+    oi_table = [
+        (5000, 1000, 100),   # Mar 10: SA2505 leads
+        (3000, 4000, 100),   # Mar 11: SA2509 overtakes (confirm 1/2)
+        (2500, 4500, 100),   # Mar 12: SA2509 overtakes (confirm 2/2 -> schedules next session)
+        (2000, 5000, 100),   # Mar 13: switches to SA2509
+        (6000, 5000, 100),   # Mar 14: SA2505 rebounds -> must stay on SA2509
+        (1000, 5500, 100),   # Mar 17: still SA2509
+    ]
+    for dt, (oi05, oi09, vol) in zip(dates, oi_table):
+        rows.append({'date': dt, 'contract': 'SA2505', 'oi': oi05, 'volume': vol})
+        rows.append({'date': dt, 'contract': 'SA2509', 'oi': oi09, 'volume': vol})
+    raw = pd.DataFrame(rows)
+
+    mapping, pending = build_oi_contract_map(
+        dates, raw, main_months=(1, 5, 9), lead_months=1, confirm_days=2, return_pending=True,
+    )
+    assert mapping[pd.Timestamp('2025-03-10')] == 'SA2505'
+    assert mapping[pd.Timestamp('2025-03-11')] == 'SA2505'
+    assert mapping[pd.Timestamp('2025-03-12')] == 'SA2505'  # strictly causal: still SA2505 on day 2
+    assert mapping[pd.Timestamp('2025-03-13')] == 'SA2509'  # switches on next open
+    assert mapping[pd.Timestamp('2025-03-14')] == 'SA2509'  # monotonic: never rolls back
+    assert pending is None
+
+    # Truncated right after confirm day 2 (Mar 12): returns pending_roll for alert notices!
+    trunc_dates = dates[:3]
+    _, pending_trunc = build_oi_contract_map(
+        trunc_dates, raw[raw['date'] <= pd.Timestamp('2025-03-12')],
+        main_months=(1, 5, 9), lead_months=1, confirm_days=2, return_pending=True,
+    )
+    assert pending_trunc == {'from_contract': 'SA2505', 'to_contract': 'SA2509'}
+
+    # Hard calendar deadline: even if SA2505 still has higher OI on April 1, rolls to SA2509.
+    deadline_dates = pd.to_datetime(['2025-03-31', '2025-04-01'])
+    dl_raw = pd.DataFrame([
+        {'date': deadline_dates[0], 'contract': 'SA2505', 'oi': 9000, 'volume': 500},
+        {'date': deadline_dates[0], 'contract': 'SA2509', 'oi': 1000, 'volume': 500},
+        {'date': deadline_dates[1], 'contract': 'SA2505', 'oi': 9000, 'volume': 500},
+        {'date': deadline_dates[1], 'contract': 'SA2509', 'oi': 1000, 'volume': 500},
+    ])
+    dl_map = build_oi_contract_map(deadline_dates, dl_raw, main_months=(1, 5, 9), lead_months=1)
+    assert dl_map[pd.Timestamp('2025-03-31')] == 'SA2505'
+    assert dl_map[pd.Timestamp('2025-04-01')] == 'SA2509'
+
+
+

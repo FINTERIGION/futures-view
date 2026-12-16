@@ -1,6 +1,6 @@
-import { useId } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { StrategyInfo } from '../api/types'
+import type { RollMode, StrategyInfo } from '../api/types'
 import type { ParamFieldErrors } from '../chart/indicatorParams'
 import { Icon } from '../components/Icon'
 import { StrategyParamFields } from './StrategyParamFields'
@@ -32,6 +32,7 @@ export function BacktestForm({
   paramErrors,
   universe,
   onToggleUniverse,
+  onApplyRecommended,
   onManageUniverse,
   start,
   onStartChange,
@@ -41,9 +42,17 @@ export function BacktestForm({
   onCashChange,
   slippage,
   onSlippageChange,
+  rollMode,
+  onRollModeChange,
+  limitLockPercent,
+  onLimitLockPercentChange,
+  minVolume,
+  onMinVolumeChange,
   slippageValid,
   cashValid,
   windowValid,
+  limitLockValid,
+  minVolumeValid,
 }: {
   strategies: StrategyInfo[]
   strategyKey: string
@@ -57,6 +66,7 @@ export function BacktestForm({
   paramErrors: ParamFieldErrors
   universe: string[]
   onToggleUniverse: (symbol: string) => void
+  onApplyRecommended: (symbols: string[]) => void
   onManageUniverse: () => void
   start: string
   onStartChange: (v: string) => void
@@ -66,14 +76,25 @@ export function BacktestForm({
   onCashChange: (v: number) => void
   slippage: number
   onSlippageChange: (v: number) => void
+  rollMode: RollMode
+  onRollModeChange: (v: RollMode) => void
+  limitLockPercent: number
+  onLimitLockPercentChange: (v: number) => void
+  minVolume: number
+  onMinVolumeChange: (v: number) => void
   slippageValid: boolean
   cashValid: boolean
   windowValid: boolean
+  limitLockValid: boolean
+  minVolumeValid: boolean
 }) {
   const { t } = useTranslation()
   const idPrefix = useId()
   const broken = strategies.filter((s) => s.errors.length > 0)
   const strategy = strategies.find((s) => s.key === strategyKey)
+  const recommended = strategy?.recommended_symbols ?? []
+  const hasNonDefaultExec = rollMode !== 'calendar' || limitLockPercent > 0 || minVolume > 0
+  const [advancedOpen, setAdvancedOpen] = useState(hasNonDefaultExec)
 
   return (
     <div className="backtest-form">
@@ -125,9 +146,21 @@ export function BacktestForm({
       <section className="form-section">
         <div className="form-section-head">
           <h3 className="form-section-title">{`${t('common.symbols')} (${universe.length})`}</h3>
-          <button type="button" className="btn btn-xs btn-ghost" onClick={onManageUniverse}>
-            {t('workspace.manageProducts')}
-          </button>
+          <div className="toolbar">
+            {recommended.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                title={t('backtest.applyRecommendedHint')}
+                onClick={() => onApplyRecommended(recommended)}
+              >
+                {t('backtest.applyRecommended', { count: recommended.length })}
+              </button>
+            )}
+            <button type="button" className="btn btn-xs btn-ghost" onClick={onManageUniverse}>
+              {t('workspace.manageProducts')}
+            </button>
+          </div>
         </div>
         <div className="universe-chip-list">
           {universe.length === 0 ? (
@@ -223,6 +256,62 @@ export function BacktestForm({
             />
           </div>
         </div>
+      </section>
+
+      <section className="form-section">
+        <button
+          type="button"
+          className="backtest-advanced-toggle"
+          aria-expanded={advancedOpen}
+          onClick={() => setAdvancedOpen((v) => !v)}
+        >
+          <span>{t('backtest.executionSettings')}</span>
+          <Icon name="chevron-down" size={13} />
+        </button>
+        {advancedOpen && (
+          <div className="form-grid" style={{ marginTop: 8 }}>
+            <div className="field field-wide">
+              <label htmlFor={`${idPrefix}-roll-mode`}>{t('backtest.rollMode')}</label>
+              <select
+                id={`${idPrefix}-roll-mode`}
+                value={rollMode}
+                onChange={(e) => onRollModeChange(e.target.value as RollMode)}
+              >
+                <option value="calendar">{t('backtest.rollModeCalendar')}</option>
+                <option value="oi">{t('backtest.rollModeOi')}</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor={`${idPrefix}-limit-lock`}>{t('backtest.limitLockPct')}</label>
+              <input
+                id={`${idPrefix}-limit-lock`}
+                type="number"
+                step="0.5"
+                min="0"
+                max="99"
+                className={limitLockValid ? undefined : 'invalid'}
+                title={t('backtest.limitLockHint')}
+                value={typeof limitLockPercent === 'number' && Number.isFinite(limitLockPercent) ? limitLockPercent : ''}
+                onChange={(e) =>
+                  onLimitLockPercentChange(e.target.value === '' ? 0 : Number(e.target.value))
+                }
+              />
+            </div>
+            <div className="field">
+              <label htmlFor={`${idPrefix}-min-volume`}>{t('backtest.minVolume')}</label>
+              <input
+                id={`${idPrefix}-min-volume`}
+                type="number"
+                step="100"
+                min="0"
+                className={minVolumeValid ? undefined : 'invalid'}
+                title={t('backtest.minVolumeHint')}
+                value={typeof minVolume === 'number' && Number.isFinite(minVolume) ? minVolume : ''}
+                onChange={(e) => onMinVolumeChange(e.target.value === '' ? 0 : Number(e.target.value))}
+              />
+            </div>
+          </div>
+        )}
       </section>
     </div>
   )

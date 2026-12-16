@@ -151,6 +151,15 @@ export function ChartToolbar({
             >
               {t('workspace.seriesMain')}
             </button>
+            <button
+              type="button"
+              className={`series-btn ${chartSeries === 'main_adj' ? 'active' : ''}`}
+              aria-pressed={chartSeries === 'main_adj'}
+              onClick={() => setChartSeries('main_adj')}
+              title={t('workspace.seriesMainAdjHint')}
+            >
+              {t('workspace.seriesMainAdj')}
+            </button>
             {inlineMonths.map((m) => {
               const key = monthSeriesKey(m)
               const mm = String(m).padStart(2, '0')

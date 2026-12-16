@@ -73,6 +73,8 @@ function makeMonitor(partial: Partial<AlertMonitor> & Pick<AlertMonitor, 'id' | 
     name: '',
     symbols: ['SA'],
     params: {},
+    cash: 100_000,
+    start: null,
     notify_enabled: true,
     created_at: 1,
     updated_at: 1,
@@ -126,6 +128,8 @@ beforeEach(() => {
       strategy: body.strategy,
       symbols: [...body.symbols],
       params: { ...(body.params ?? {}) },
+      cash: body.cash ?? 100_000,
+      start: body.start ?? null,
       notify_enabled: body.notify_enabled ?? true,
     })
     serverMonitors = [created, ...serverMonitors]
@@ -139,6 +143,8 @@ beforeEach(() => {
       strategy: body.strategy,
       symbols: [...body.symbols],
       params: { ...(body.params ?? {}) },
+      cash: body.cash ?? prev?.cash ?? 100_000,
+      start: body.start !== undefined ? body.start : (prev?.start ?? null),
       notify_enabled: body.notify_enabled ?? true,
     })
     serverMonitors = serverMonitors.map((m) => (m.id === id ? updated : m))
@@ -199,12 +205,15 @@ describe('saving and migrating signal monitors', () => {
     await user.click(screen.getByRole('button', { name: 'Save & calculate' }))
 
     await waitFor(() => expect(screen.queryByLabelText('fast')).not.toBeInTheDocument())
-    expect(entryRow('double_ma')).toHaveTextContent('SA, CF')
+    const row = entryRow('double_ma')
+    expect(row).toHaveTextContent('SA, CF')
+    expect(row.querySelectorAll('td')[1]).toHaveClass('col-wrap')
     await waitFor(() =>
       expect(alertsApi.preview).toHaveBeenCalledWith({
         strategy: 'double_ma',
         symbols: ['SA', 'CF'],
         params: { fast: 12, slow: 30 },
+        cash: 100000,
         monitor_id: 'm-1',
       }),
     )
@@ -430,5 +439,59 @@ describe('signal summaries, editing, deleting, and refreshing', () => {
     )
     renderPanel()
     await waitFor(() => expect(entryRow('double_ma')).toHaveTextContent('2026-11-19'))
+  })
+
+  it('saves custom reference cash, renders capital strip, suggested lots, and roll reminders', async () => {
+    const user = userEvent.setup()
+    const capSnapshot: AlertSnapshot = {
+      asof: '2026-11-19',
+      blown_up: false,
+      ref_cash: 300_000,
+      equity: 312_400,
+      margin_used: 45_000,
+      available: 267_400,
+      symbols: [
+        {
+          symbol: 'SA',
+          contract: 'SA509',
+          holding: 'long',
+          held_lots: 2,
+          delta_lots: 1,
+          target_lots: 3,
+          est_margin: 18_500,
+          operation: 'add',
+          entry_price: 1520,
+          last_price: 1550,
+          stop: { price: 1480, distance: null },
+          take_profit: { price: null, distance: null },
+          roll: {
+            status: 'due',
+            from_contract: 'SA509',
+            to_contract: 'SA601',
+            roll_date: '2026-11-20',
+            days_left: 1,
+          },
+        },
+      ],
+    }
+    seedMonitors([{ id: 'e-cap', strategy: 'double_ma', symbols: ['SA'], cash: 300_000, last_snapshot: capSnapshot }], 'e-cap')
+    renderPanel()
+
+    const row = await waitFor(() => entryRow('double_ma'))
+    expect(row).toHaveTextContent('Roll 1')
+    expect(screen.getByText('300,000')).toBeInTheDocument()
+    expect(screen.getByText('312,400')).toBeInTheDocument()
+    expect(screen.getByText('+1 → 3')).toBeInTheDocument()
+    expect(screen.getByText('18,500')).toBeInTheDocument()
+    expect(screen.getByText('Roll next open → SA601')).toBeInTheDocument()
+
+    // Creating a monitor with custom cash passes it to createMonitor and preview
+    await user.click(screen.getByRole('button', { name: 'New signal' }))
+    const cashInput = await screen.findByLabelText('Ref. cash (CNY)')
+    fireEvent.change(cashInput, { target: { value: '250000' } })
+    await user.click(screen.getByRole('button', { name: 'Save & calculate' }))
+    await waitFor(() =>
+      expect(alertsApi.createMonitor).toHaveBeenCalledWith(expect.objectContaining({ cash: 250_000 })),
+    )
   })
 })

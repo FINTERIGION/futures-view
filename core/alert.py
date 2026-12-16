@@ -1,34 +1,40 @@
-"""Last-bar snapshot of a strategy: pending action, contract, and brackets.
+"""Last-bar snapshot of a strategy: pending action, contract, sizing, roll & brackets.
 
 A backtest records fills. An alert needs the orders that have *not* filled
 yet -- the SIGNAL-phase delta sitting in ``pending`` / ``deferred``, which
 the next open will take -- plus whichever stop / take-profit is resting or
-still only a rule. ``run_single_backtest`` throws the engine away after
-scoring, so those fields never reach a run artifact; this module keeps the
-engine long enough to read them and then discards it the same way.
+still only a rule, the position's lot count and estimated margin under the
+configured reference capital, and any calendar/OI roll due on the next session.
 
 The engine still has to walk every bar. There is no signal-only shortcut:
 path-dependent strategies (a mean-reversion that keys off the live position,
-a walk-forward fit) would lie if we only evaluated the last close.
-
-Lots are computed -- ``size_for_risk`` needs a funded account or it flattens
-the signal -- but they are not returned. The snapshot names a direction and
-levels, not a size.
+capital-tiered small-account allocators, or a walk-forward meta-model) would
+lie if we only evaluated the last close.
 """
 
 from __future__ import annotations
 
+import datetime as _dt
+import math
 from typing import Optional
 
 import pandas as pd
 
 from core.engine import Engine
 from core.market import MarketData
+from core.series import parse_feed_expiry
+from datafeed.products import get_product, product_costs, roll_rule
+from datafeed.roll_calendar import roll_date, target_expiry
 from strategies.base import BarContext, SetupContext
 
-# Large enough that a risk-based sizer will not refuse a signal for want of
-# margin. The number never leaves this module.
-ALERT_CASH = 10_000_000.0
+# Default reference capital (CNY) used when a monitor or preview does not pass
+# an explicit cash balance.
+DEFAULT_ALERT_CASH = 100_000.0
+# Kept as an alias for external callers that imported the previous constant.
+ALERT_CASH = DEFAULT_ALERT_CASH
+# Calendar days ahead of a contract's roll date to begin emitting an
+# ``upcoming`` roll notice (covers multi-day Chinese market holidays).
+UPCOMING_ROLL_DAYS = 5
 
 OPERATIONS = (
     'flat', 'hold', 'open_long', 'open_short',
@@ -37,8 +43,8 @@ OPERATIONS = (
 HOLDINGS = ('flat', 'long', 'short')
 
 __all__ = [
-    'ALERT_CASH', 'HOLDINGS', 'OPERATIONS',
-    'classify_operation', 'run_alert_snapshot',
+    'ALERT_CASH', 'DEFAULT_ALERT_CASH', 'HOLDINGS', 'OPERATIONS',
+    'UPCOMING_ROLL_DAYS', 'classify_operation', 'run_alert_snapshot',
 ]
 
 
@@ -64,8 +70,129 @@ def classify_operation(position: int, pending: int) -> str:
     return 'reduce'
 
 
-def _as_date(np_date):
+def _as_date(np_date) -> _dt.date:
     return pd.Timestamp(np_date).date()
+
+
+def _next_weekday(day: _dt.date) -> _dt.date:
+    """Next Monday-Friday calendar day strictly after ``day``."""
+    delta = 1
+    if day.weekday() == 4:      # Friday -> Monday
+        delta = 3
+    elif day.weekday() == 5:    # Saturday -> Monday
+        delta = 2
+    return day + _dt.timedelta(days=delta)
+
+
+def _find_or_format_contract(panel, sym: str, expiry: tuple[int, int], asof: _dt.date) -> str:
+    """Return the existing feed name in ``panel.contracts`` matching ``expiry``,
+    else synthesize the exchange-standard code (CZCE 3-digit ``SA601``; others
+    4-digit ``RB2601``)."""
+    if panel is not None:
+        for code in panel.contracts:
+            if parse_feed_expiry(code, asof) == expiry:
+                return code
+    try:
+        is_czce = get_product(sym).get('exchange') == 'CZCE'
+    except KeyError:
+        is_czce = False
+    if is_czce:
+        return f'{sym}{expiry[0] % 10}{expiry[1]:02d}'
+    return f'{sym}{expiry[0] % 100:02d}{expiry[1]:02d}'
+
+
+def _detect_roll(
+    engine: Engine,
+    sym: str,
+    last_i: Optional[int],
+    asof: Optional[_dt.date],
+    contract: str,
+    position: int,
+    pending: int,
+) -> Optional[dict]:
+    """Check whether ``sym``'s live or incoming exposure requires rolling on
+    the next open (``status='due'``) or within ``UPCOMING_ROLL_DAYS``
+    (``status='upcoming'``).
+    """
+    if last_i is None or asof is None or not contract:
+        return None
+    target_pos = position + pending
+    if target_pos == 0:
+        return None
+
+    panel = engine.market.products.get(sym)
+    if panel is None:
+        return None
+
+    held = engine._current_contract(sym)
+    active_today = panel.active_contract(last_i)
+
+    # 1. OI-driven causal roll already triggered by last_i's close -> rolls next open.
+    oi_pending = getattr(panel, 'oi_roll_pending', None)
+    if isinstance(oi_pending, dict) and oi_pending.get('to_contract'):
+        from_c = held or contract
+        to_c = str(oi_pending['to_contract'])
+        if to_c != from_c:
+            return {
+                'status': 'due',
+                'from_contract': from_c,
+                'to_contract': to_c,
+                'roll_date': _next_weekday(asof).isoformat(),
+                'days_left': 0,
+            }
+
+    # 2. Deferred roll: held contract is already behind today's active contract.
+    if held and active_today and held != active_today:
+        return {
+            'status': 'due',
+            'from_contract': held,
+            'to_contract': active_today,
+            'roll_date': asof.isoformat(),
+            'days_left': 0,
+        }
+
+    # 3. Calendar roll schedule check.
+    try:
+        rule = roll_rule(sym)
+    except KeyError:
+        return None
+
+    ref_contract = held or contract
+    ref_exp = parse_feed_expiry(ref_contract, asof)
+    if ref_exp is None:
+        return None
+
+    due_date = roll_date(ref_exp, rule['lead_months']).date()
+    next_bd = _next_weekday(asof)
+    days_left = (due_date - asof).days
+
+    if next_bd >= due_date:
+        next_exp = target_expiry(next_bd, rule['main_months'], rule['lead_months'])
+        if next_exp == ref_exp:
+            return None
+        to_contract = _find_or_format_contract(panel, sym, next_exp, asof)
+        return {
+            'status': 'due',
+            'from_contract': ref_contract,
+            'to_contract': to_contract,
+            'roll_date': due_date.isoformat(),
+            'days_left': max(0, days_left),
+        }
+
+    if held and 0 < days_left <= UPCOMING_ROLL_DAYS:
+        next_exp = target_expiry(due_date, rule['main_months'], rule['lead_months'])
+        if next_exp == ref_exp:
+            return None
+        to_contract = _find_or_format_contract(panel, sym, next_exp, asof)
+        return {
+            'status': 'upcoming',
+            'from_contract': held,
+            'to_contract': to_contract,
+            'roll_date': due_date.isoformat(),
+            'days_left': days_left,
+        }
+
+    return None
 
 
 def _bracket_level(
@@ -141,7 +268,6 @@ def _trading_contract(engine: Engine, sym: str, last_i: Optional[int]) -> str:
 
 
 def _holding_side(position: int) -> str:
-    """Direction of the live position without exposing lot counts."""
     if position > 0:
         return 'long'
     if position < 0:
@@ -169,7 +295,19 @@ def _last_contract_price(
     return None
 
 
-def _snapshot_from_engine(engine: Engine) -> dict:
+def _estimate_margin(sym: str, target_lots: int, ref_price: Optional[float]) -> Optional[float]:
+    if target_lots == 0:
+        return 0.0
+    if ref_price is None or not (math.isfinite(ref_price) and ref_price > 0):
+        return None
+    try:
+        costs = product_costs(sym)
+    except KeyError:
+        return None
+    return round(abs(target_lots) * ref_price * costs['multiplier'] * costs['margin_rate'], 2)
+
+
+def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
     if engine.market.n_bars == 0:
         last_i = None
         asof = None
@@ -180,22 +318,31 @@ def _snapshot_from_engine(engine: Engine) -> dict:
         last_i = engine.market.n_bars - 1
         asof = _as_date(engine.market.dates[last_i])
 
+    equity, margin_used, available = engine.broker.valuation()
+
     rows = []
     for sym in engine.symbols:
         position = engine.broker.net_position(sym)
         pending = engine.pending.get(sym, 0) + engine.deferred.get(sym, 0)
+        target_lots = int(position + pending)
         operation = classify_operation(position, pending)
-        has_exposure = (position + pending) != 0
+        has_exposure = target_lots != 0
         contract = _trading_contract(engine, sym, last_i)
         pos = _held_position(engine, sym)
+        last_price = _last_contract_price(engine, sym, contract, last_i, pos)
         base_price = engine._distance_base(sym, contract) if (pos is not None and contract) else None
+        roll_info = _detect_roll(engine, sym, last_i, asof, contract, position, pending)
         rows.append({
             'symbol': sym,
             'contract': contract,
             'holding': _holding_side(position),
+            'held_lots': abs(int(position)),
+            'delta_lots': int(pending),
+            'target_lots': target_lots,
+            'est_margin': _estimate_margin(sym, target_lots, last_price),
             'operation': operation,
             'entry_price': float(pos.avg_entry) if pos is not None else None,
-            'last_price': _last_contract_price(engine, sym, contract, last_i, pos),
+            'last_price': last_price,
             'stop': (
                 _bracket_level(
                     engine.live_stop.get(sym),
@@ -220,20 +367,34 @@ def _snapshot_from_engine(engine: Engine) -> dict:
                 )
                 if has_exposure else {'price': None, 'distance': None}
             ),
+            'roll': roll_info,
         })
     return {
         'asof': asof.isoformat() if asof is not None else None,
         'blown_up': bool(engine.blown_up),
+        'ref_cash': round(float(ref_cash), 2),
+        'equity': round(float(equity), 2),
+        'margin_used': round(float(margin_used), 2),
+        'available': round(float(available), 2),
         'symbols': rows,
     }
 
 
-def run_alert_snapshot(market: MarketData, strategy_cls: type, params: dict) -> dict:
-    """Replay ``strategy_cls`` over ``market`` and return the last-bar alert.
-
-    Same day loop as a backtest, no metrics, no lots in the payload.
+def run_alert_snapshot(
+    market: MarketData,
+    strategy_cls: type,
+    params: dict,
+    *,
+    cash: float = DEFAULT_ALERT_CASH,
+    slippage: float = 0.0,
+) -> dict:
+    """Replay ``strategy_cls`` over ``market`` under ``cash`` and return the
+    last-bar alert snapshot (including suggested lots, margin, and roll notices).
     """
+    ref_cash = float(cash)
+    if not math.isfinite(ref_cash) or ref_cash <= 0:
+        raise ValueError(f'cash must be a finite number > 0, got {cash!r}')
     strategy = strategy_cls(**params)
-    engine = Engine(market, strategy, initial_cash=ALERT_CASH, slippage=0.0)
+    engine = Engine(market, strategy, initial_cash=ref_cash, slippage=float(slippage))
     engine.run_backtest(SetupContext, BarContext)
-    return _snapshot_from_engine(engine)
+    return _snapshot_from_engine(engine, ref_cash)

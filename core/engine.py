@@ -11,6 +11,7 @@ the old backtrader strategy base had to.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import date as Date
 from typing import Callable, Dict, List, Optional
 
@@ -38,6 +39,8 @@ class Engine:
         strategy,
         initial_cash: float = 100_000.0,
         slippage: float = 0.0,
+        limit_lock_pct: float = 0.0,
+        min_volume: float = 0.0,
     ):
         self.market = market
         self.symbols = market.symbols
@@ -46,6 +49,14 @@ class Engine:
         # ``slippage × tick_size(symbol)``, so one setting means the same thing
         # on gold (0.02 per tick) as on copper (10 per tick).
         self.slippage = float(slippage)
+        limit_pct = float(limit_lock_pct)
+        if not math.isfinite(limit_pct) or not (0.0 <= limit_pct < 1.0):
+            raise ValueError(f'limit_lock_pct must be finite in [0, 1), got {limit_lock_pct!r}')
+        self.limit_lock_pct = limit_pct
+        min_vol = float(min_volume)
+        if not math.isfinite(min_vol) or min_vol < 0.0:
+            raise ValueError(f'min_volume must be finite >= 0, got {min_volume!r}')
+        self.min_volume = min_vol
 
         self.broker = Broker(initial_cash)
         self.ledger = Ledger()
@@ -54,6 +65,12 @@ class Engine:
         # Both are engine-only facts: a strategy sees neither its own rejected
         # order nor the run ending early, so they are reported at the end.
         self.rejections: List[dict] = []
+        # Orders, rolls, brackets, or liquidations blocked by a one-tick
+        # limit-up/down lock when ``limit_lock_pct > 0``.
+        self.limit_blocks: List[dict] = []
+        # Non-reducing signal orders skipped because the execution contract's
+        # session volume fell below ``min_volume``.
+        self.liquidity_skips: List[dict] = []
         # Rolls that had to leave a contract at its carried mark because the
         # leg being rolled out of had already printed for the last time. Those
         # fills happened at a price nobody traded, so they are disclosed rather
@@ -235,6 +252,67 @@ class Engine:
             return None
         return series.row_at(i)
 
+    def _prev_settle_for(self, sym: str, contract: str, i: int) -> Optional[float]:
+        """Prior live session's settle (or close) for ``contract`` before bar ``i``."""
+        panel = self.market.products.get(sym)
+        if panel is None or not contract:
+            return None
+        series = panel.contracts.get(contract)
+        if series is None or not len(series.live_bars):
+            return None
+        pos = int(np.searchsorted(series.live_bars, i))
+        if pos <= 0 or pos >= len(series.live_bars) or int(series.live_bars[pos]) != i:
+            return None
+        prev_row = series.ohlcv[pos - 1]
+        ref = float(prev_row[4])
+        if not (math.isfinite(ref) and ref > 0):
+            ref = float(prev_row[3])
+        return ref if (math.isfinite(ref) and ref > 0) else None
+
+    def _limit_lock_dir(self, sym: str, contract: str, i: int) -> int:
+        """Detect a one-tick limit-up (+1) or limit-down (-1) lock on ``contract``
+        at bar ``i``, else 0. Disabled when ``limit_lock_pct == 0``."""
+        if self.limit_lock_pct <= 0.0:
+            return 0
+        row = self._row_for(sym, contract, i)
+        if row is None:
+            return 0
+        o, h, l, c = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+        if abs(h - l) > 1e-9 or abs(o - c) > 1e-9 or abs(o - h) > 1e-9:
+            return 0
+        prev_settle = self._prev_settle_for(sym, contract, i)
+        if prev_settle is None:
+            return 0
+        move = (c - prev_settle) / prev_settle
+        if move >= self.limit_lock_pct:
+            return 1
+        if move <= -self.limit_lock_pct:
+            return -1
+        return 0
+
+    def _is_order_limit_blocked(self, sym: str, contract: str, i: int, size: int) -> int:
+        """Return +1 (limit-up) or -1 (limit-down) when ``size`` cannot fill
+        because the bar is locked in that direction, else 0."""
+        if not size or self.limit_lock_pct <= 0.0:
+            return 0
+        lock = self._limit_lock_dir(sym, contract, i)
+        if (lock > 0 and size > 0) or (lock < 0 and size < 0):
+            return lock
+        return 0
+
+    def _record_limit_block(
+        self, sym: str, contract: str, size: int, i: int, date: Date, phase: str, lock: int,
+    ) -> None:
+        self.limit_blocks.append({
+            'date': date,
+            'bar_index': i,
+            'symbol': sym,
+            'contract': contract,
+            'size': int(size),
+            'phase': phase,
+            'direction': 'limit_up' if lock > 0 else 'limit_down',
+        })
+
     def settle_lookup(self, i: int) -> Callable[[str, str], Optional[float]]:
         def lookup(symbol: str, contract: str) -> Optional[float]:
             row = self._row_for(symbol, contract, i)
@@ -309,6 +387,16 @@ class Engine:
                 continue  # alive, just dark today -- its roll waits for a print
 
             close_size = -size
+            if not stranded:
+                close_lock = self._is_order_limit_blocked(sym, contract, i, close_size)
+                if close_lock:
+                    self._record_limit_block(sym, contract, close_size, i, date, 'roll_close', close_lock)
+                    continue
+            open_lock = self._is_order_limit_blocked(sym, target, i, size)
+            if open_lock:
+                self._record_limit_block(sym, target, size, i, date, 'roll_open', open_lock)
+                continue
+
             close_price = self._slipped(old_ref, close_size, sym)
             f = self.broker.fill(sym, contract, close_size, close_price, i, date,
                                  reason=Reason.ROLL)
@@ -396,8 +484,27 @@ class Engine:
         row = self._row_for(sym, contract, i)
         if row is None:
             return False  # calendar contract has no print today; nothing to fill against
+        lock = self._is_order_limit_blocked(sym, contract, i, size)
+        if lock:
+            self._record_limit_block(sym, contract, size, i, date, 'signal', lock)
+            return False
+        if self.min_volume > 0.0 and self._order_priority(sym, size) > 0:
+            vol = float(row[6])
+            if not math.isfinite(vol) or vol < self.min_volume:
+                self.liquidity_skips.append({
+                    'date': date,
+                    'bar_index': i,
+                    'symbol': sym,
+                    'contract': contract,
+                    'size': int(size),
+                    'volume': vol if math.isfinite(vol) else 0.0,
+                    'min_volume': self.min_volume,
+                })
+                if self.broker.net_position(sym) == 0:
+                    self._clear_unbound_price_specs(sym)
+                return True
         price = self._slipped(float(row[0]), size, sym)
-        if not self.broker.can_afford(sym, contract, size, price):
+        if not self.broker.can_afford(sym, contract, size, price, bar_index=i):
             self._reject(sym, contract, size, price, i, date)
             if self.broker.net_position(sym) == 0:
                 self._clear_unbound_price_specs(sym)
@@ -578,14 +685,50 @@ class Engine:
                     continue
                 self._arm_one(sym, net, contract, spec, live, sign, anchor)
 
+    def _order_priority(self, sym: str, amt: int) -> int:
+        """Execution tier for ``amt`` inside ``_open_phase``.
+
+        Risk-reducing orders run before risk-increasing orders so closing one
+        product frees its margin ahead of opening another on the same bar,
+        regardless of the order ``self.symbols`` was passed in:
+          0: pure close or partial reduction (strictly releases margin)
+          1: exposure-shrinking reversal (atomic flip with smaller |size|)
+          2: open, add, or equal/larger reversal
+        """
+        held = self.broker.net_position(sym)
+        if held == 0 or (held > 0) == (amt > 0):
+            return 2
+        after = held + amt
+        if after == 0 or ((after > 0) == (held > 0) and abs(after) < abs(held)):
+            return 0
+        if abs(after) < abs(held):
+            return 1
+        return 2
+
     def _open_phase(self, i: int, date: Date) -> None:
+        live_syms: List[str] = []
+        # Pass 1: defer dark sessions and complete contract rolls first.
         for sym in self.symbols:
             panel = self.market.products[sym]
             if not panel.can_trade(i):
                 self._defer_symbol(sym)
                 continue
             self._maybe_roll(sym, i, date)
-            self._flush_and_fill_pending(sym, i, date)
+            live_syms.append(sym)
+
+        # Pass 2: execute closes/reductions before opens/adds so freed margin
+        # is immediately available to new entries on the same rebalance bar.
+        tiered: List[tuple] = []
+        for order_idx, sym in enumerate(live_syms):
+            amt = self.deferred.pop(sym, 0) + self.pending.pop(sym, 0)
+            if amt:
+                tiered.append((self._order_priority(sym, amt), order_idx, sym, amt))
+        tiered.sort(key=lambda item: (item[0], item[1]))
+
+        for _, _, sym, amt in tiered:
+            if not self._fill_signal(sym, i, date, amt):
+                self.deferred[sym] = self.deferred.get(sym, 0) + amt
+
         self._arm_brackets(i, date)
 
     # ------------------------------------------------------------------
@@ -660,6 +803,10 @@ class Engine:
                 continue
             fill_price, reason = hit
             fsize = -net
+            lock = self._is_order_limit_blocked(sym, contract, i, fsize)
+            if lock:
+                self._record_limit_block(sym, contract, fsize, i, date, reason.value, lock)
+                continue
             if reason == Reason.STOP:
                 # A triggered stop is a market order, touched or gapped, and
                 # pays slippage like every other market fill -- this is where
@@ -759,30 +906,41 @@ class Engine:
         equity, margin_used, available = self.broker.mark_to_market(lookup)
         if available < 0 and self.broker.positions:
             # A margin call closes at market, so it pays slippage like any
-            # other market order.
+            # other market order. Limit-locked legs cannot be exited today.
+            def _can_liq(sym: str, contract: str, size: int) -> bool:
+                lock = self._is_order_limit_blocked(sym, contract, i, size)
+                if lock:
+                    self._record_limit_block(sym, contract, size, i, date, 'liquidation', lock)
+                    return False
+                return True
+
             liq_fills = self.broker.force_liquidate(
-                i, date, price_for=lambda sym, size, mark: self._slipped(mark, size, sym),
+                i, date,
+                price_for=lambda sym, size, mark: self._slipped(mark, size, sym),
+                can_liquidate=_can_liq,
             )
             for f in liq_fills:
                 self.ledger.process_fill(f)
-            self.trade_extreme.clear()
-            self.trade_anchor.clear()
-            self.live_stop.clear()
-            self.live_tp.clear()
-            # Drop SIGNAL-phase deltas queued earlier on this same bar (or
-            # deferred from dark bars): the account was just liquidated flat,
-            # so filling a leftover close order at next OPEN would open a
-            # phantom reverse position.
-            self.pending.clear()
-            self.deferred.clear()
-            for f in liq_fills:
-                sym = f.symbol
-                for spec_by_sym, owner in ((self.stop_spec, self.stop_owner),
-                                           (self.tp_spec, self.tp_owner)):
-                    spec = spec_by_sym.get(sym)
-                    if spec is not None and 'price' in spec:
-                        del spec_by_sym[sym]
-                        owner.pop(sym, None)
+            liquidated_syms = {f.symbol for f in liq_fills}
+            for sym in liquidated_syms:
+                if self.broker.net_position(sym) == 0:
+                    self.trade_extreme.pop(sym, None)
+                    self.trade_anchor.pop(sym, None)
+                    self.live_stop.pop(sym, None)
+                    self.live_tp.pop(sym, None)
+                    self.pending.pop(sym, None)
+                    self.deferred.pop(sym, None)
+                    for spec_by_sym, owner in ((self.stop_spec, self.stop_owner),
+                                               (self.tp_spec, self.tp_owner)):
+                        spec = spec_by_sym.get(sym)
+                        if spec is not None and 'price' in spec:
+                            del spec_by_sym[sym]
+                            owner.pop(sym, None)
+            if not self.broker.positions:
+                # Fully liquidated flat: drop any remaining queued deltas so
+                # next OPEN does not open phantom positions on a wiped account.
+                self.pending.clear()
+                self.deferred.clear()
             equity, margin_used, available = self.broker.mark_to_market(lookup)
 
         # Insolvent even after the forced liquidation had its chance. Every bar
@@ -850,6 +1008,8 @@ class Engine:
             'liquidation_count': self.broker.liquidation_count,
             'deferred': {sym: amt for sym, amt in self.deferred.items() if amt},
             'rejections': self.rejections,
+            'limit_blocks': self.limit_blocks,
+            'liquidity_skips': self.liquidity_skips,
             'stranded_rolls': self.stranded_rolls,
             'warmup_skips': dict(self.warmup_skips),
             'blown_up': self.blown_up,
@@ -933,6 +1093,30 @@ class Engine:
                 ', '.join(f'{sym} x{n}' for sym, n in sorted(by_symbol.items())),
                 worst['contract'], worst['date'],
                 f"{worst['margin_required']:,.0f}", f"{worst['available']:,.0f}",
+            )
+
+        if self.limit_blocks:
+            by_symbol: Dict[str, int] = {}
+            for r in self.limit_blocks:
+                by_symbol[r['symbol']] = by_symbol.get(r['symbol'], 0) + 1
+            logger.warning(
+                "%d order/exit/roll event(s) were blocked by a limit-up/down lock (%s; "
+                "limit_lock_pct=%.2f%%).",
+                len(self.limit_blocks),
+                ', '.join(f'{sym} x{n}' for sym, n in sorted(by_symbol.items())),
+                self.limit_lock_pct * 100.0,
+            )
+
+        if self.liquidity_skips:
+            by_symbol: Dict[str, int] = {}
+            for r in self.liquidity_skips:
+                by_symbol[r['symbol']] = by_symbol.get(r['symbol'], 0) + 1
+            logger.warning(
+                "%d non-reducing order(s) were skipped because contract volume fell "
+                "below min_volume=%g (%s).",
+                len(self.liquidity_skips),
+                self.min_volume,
+                ', '.join(f'{sym} x{n}' for sym, n in sorted(by_symbol.items())),
             )
 
         if self.blown_up:

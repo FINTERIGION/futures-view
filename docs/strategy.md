@@ -41,6 +41,7 @@ class MyStrategy(Strategy):
 | --- | --- | --- |
 | `params` | `dict[str, Any]` | Default parameter values; merged with overrides into `self.p` |
 | `space` | `dict[str, Int \| Float \| Categorical]` | Tunable parameter bounds exposed in Web UI and validated on requests (keys must exist in `params`) |
+| `recommended_symbols` | `Sequence[str]` (optional) | Optional list of recommended registered product codes surfaced in `/api/strategies` and Web UI ("Apply recommended") |
 | `setup(self, ctx)` | `SetupContext -> None` | Called once before the day loop to register full-series indicators |
 | `on_bar(self, ctx)` | `BarContext -> None` | Called once per bar at `SIGNAL` phase; queued orders fill at the next `OPEN` |
 | `on_finish(self, engine)` | `Engine -> None` | Optional hook called once after the day loop completes |
@@ -53,6 +54,8 @@ class MyStrategy(Strategy):
 | `ctx.dates` | `np.ndarray` | Array of trading dates |
 | `ctx.market` | `MarketData` | Full panel data for cross-sectional precomputation |
 | `ctx.open/high/low/close/settle/volume/oi(sym)` | `np.ndarray[float64]` | Full-series OI-weighted array, guarded against embedded `NaN` |
+| `ctx.adjusted_ohlc(sym, *, anchor='first')` | `dict[str, np.ndarray]` | Cached roll-adjusted OHLC (`open`, `high`, `low`, `close`, `log_return`) built from physical single-contract returns. `anchor='first'` (default) is strictly causal; `anchor='last'` anchors to the window's final close |
+| `ctx.carry(sym, *, min_months=1, max_months=14)` | `np.ndarray[float64]` | Cached strictly causal annualized near-vs-far log carry (`(ln(P_near) - ln(P_far)) / dt_years`) from `panel.contracts` |
 | `ctx.add_indicator(name, sym, array, *, allow_gaps=False)` | `None` | Registers indicator array and advances `sym`'s warmup to its first non-`NaN` index. Set `allow_gaps=True` to allow internal `NaN` values |
 
 ## `BarContext` API
@@ -64,7 +67,11 @@ class MyStrategy(Strategy):
 | `ctx.ind(name, sym)` | `float` | Value of registered indicator `name` at `ctx.i` |
 | `ctx.can_trade(sym)` | `bool` | `True` if `sym` warmup is complete, listed, printed today, and its mapped contract is tradable |
 | `ctx.position(sym)` | `int` | Current settled net lots (signed; excludes deferred orders in flight) |
-| `ctx.contract(sym)` | `str` | Active calendar contract code for `sym` on this bar (e.g., `'SA509'`) |
+| `ctx.contract(sym)` | `str` | Active main contract code for `sym` on this bar (e.g., `'SA509'`) |
+| `ctx.held_contract(sym)` | `str \| None` | Currently held physical contract code for `sym`, or `None` when flat |
+| `ctx.avg_entry(sym)` | `float \| None` | Weighted-average entry price on the currently held physical contract, or `None` when flat |
+| `ctx.last_mark(sym)` | `float \| None` | Latest settlement/fill mark of the currently held physical contract, or `None` when flat |
+| `ctx.real_bar(sym, contract=None)` | `Bar \| None` | Real-contract OHLCV `Bar` on `ctx.i` (defaults to held contract or active contract), or `None` if dark |
 | `ctx.equity` / `cash` / `margin_used` / `available` | `float` | Current mark-to-market account balances |
 | `ctx.queued_orders()` | `dict[str, int]` | Copy of `{symbol: lot_delta}` queued so far on this bar |
 | `ctx.set_target(sym, lots)` | `None` | Queue delta to reach `lots` net position (accounts for held position + `deferred` orders; idempotent per bar) |
@@ -76,6 +83,7 @@ class MyStrategy(Strategy):
 | `ctx.extreme(sym)` | `float \| None` | Highest high (long) or lowest low (short) on the execution contract since entry (roll-adjusted) |
 | `ctx.set_take_profit(sym, price=None, distance=None)` | `None` | Arm/update intrabar limit target at next `OPEN` (pass `price` or `distance`) |
 | `ctx.cancel_take_profit(sym)` | `None` | Remove pending and live take-profit for `sym` |
+| `ctx.take_profit_price(sym)` | `float \| None` | Currently armed take-profit price on the held contract (roll-adjusted) |
 | `ctx.size_for_risk(sym, stop_distance, risk_pct)` | `int` | `int((equity * risk_pct) // (stop_distance * multiplier))` (`0` if `< 1` lot) |
 
 ## Protective Bracket Rules

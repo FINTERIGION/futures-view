@@ -70,10 +70,15 @@ def start_backtest(body: BacktestRequest):
     except (KeyError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
+    run_config = {
+        'roll_mode': body.roll_mode,
+        'limit_lock_pct': body.limit_lock_pct,
+        'min_volume': body.min_volume,
+    }
     run_id = store.create_run(
         kind='backtest', strategy=strategy_cls.__name__, symbols=symbols,
         start=body.start, end=body.end, cash=body.cash, slippage=body.slippage,
-        params=params,
+        params=params, config=run_config,
     )
 
     def run(job):
@@ -81,14 +86,23 @@ def start_backtest(body: BacktestRequest):
             store.finish_run(run_id, status='cancelled')
             return {'run_id': run_id, 'cancelled': True}
         job.message = 'Loading market data'
-        market = market_cache.get(symbols, body.start, body.end)
+        if body.roll_mode == 'calendar':
+            market = market_cache.get(symbols, body.start, body.end)
+        else:
+            market = market_cache.get(symbols, body.start, body.end, roll_mode=body.roll_mode)
         if job.cancel_requested:
             store.finish_run(run_id, status='cancelled')
             return {'run_id': run_id, 'cancelled': True}
         job.progress = 0.3
         job.message = f'Running {strategy_cls.__name__}'
         outcome = run_single_backtest(
-            market, strategy_cls, params, body.cash, body.slippage,
+            market,
+            strategy_cls,
+            params,
+            body.cash,
+            body.slippage,
+            limit_lock_pct=body.limit_lock_pct,
+            min_volume=body.min_volume,
         )
         if job.cancel_requested:
             store.finish_run(run_id, status='cancelled')

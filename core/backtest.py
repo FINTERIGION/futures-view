@@ -26,18 +26,30 @@ def run_single_backtest(
     params: dict,
     cash: float,
     slippage: float = 0.0,
+    *,
+    limit_lock_pct: float = 0.0,
+    min_volume: float = 0.0,
 ) -> dict:
     """Run one backtest with no side effects (no plotting, no file writes).
 
     Returns ``{'result', 'metrics'}``.
     """
     strategy = strategy_cls(**params)
-    engine = Engine(market, strategy, initial_cash=cash, slippage=slippage)
+    engine = Engine(
+        market,
+        strategy,
+        initial_cash=cash,
+        slippage=slippage,
+        limit_lock_pct=limit_lock_pct,
+        min_volume=min_volume,
+    )
     result = engine.run_backtest(SetupContext, BarContext)
     metrics = compute_metrics(
         result['equity_records'], result['trade_logs'], cash,
         liquidation_count=result['liquidation_count'],
         rejected_count=len(result['rejections']),
         blown_up=result['blown_up'],
+        limit_block_count=len(result['limit_blocks']),
+        liquidity_skip_count=len(result['liquidity_skips']),
     )
     return {'result': result, 'metrics': metrics}

@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException
 
 from core.registry import reload_package
 from core.params import resolve_space, spec_to_json
+from datafeed.products import PRODUCTS, normalize_symbol
 from strategies import Strategy, discover_strategies, load_registered_strategy
 
 from web.jobs import manager as job_manager
@@ -52,6 +53,19 @@ def _describe(key: str, cls: type) -> dict:
             errors.append(f'{cls.__name__}.{label}: {type(e).__name__}: {e}')
             return fallback
 
+    def _recommended_symbols() -> list:
+        raw = getattr(cls, 'recommended_symbols', None)
+        if not raw or isinstance(raw, (str, bytes)):
+            return []
+        seen: set = set()
+        out: list = []
+        for item in raw:
+            code = normalize_symbol(item)
+            if code in PRODUCTS and code not in seen:
+                seen.add(code)
+                out.append(code)
+        return out
+
     return {
         'key': key,
         'class_name': cls.__name__,
@@ -61,6 +75,7 @@ def _describe(key: str, cls: type) -> dict:
         'params': _safe('params', lambda: dict(getattr(cls, 'params', {}) or {}), {}),
         'space': space,
         'space_error': space_error,
+        'recommended_symbols': _safe('recommended_symbols', _recommended_symbols, []),
         'errors': errors,
     }
 
@@ -84,6 +99,7 @@ def _broken_entry(module_name: str, message: str, taken: set) -> dict:
         'params': {},
         'space': {},
         'space_error': None,
+        'recommended_symbols': [],
         'errors': [message],
     }
 

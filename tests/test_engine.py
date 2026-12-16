@@ -1313,3 +1313,177 @@ def test_size_for_risk_guards_non_positive_and_non_finite_inputs():
     assert ctx_broke.size_for_risk('SA', 10.0, 0.02) == 0
 
 
+def test_open_phase_executes_closes_before_opens_regardless_of_symbol_order():
+    """Closing one product on a rebalance bar must free its margin before an
+    opening order on another product is checked, regardless of ``symbols`` order."""
+    n = 3
+    cf_rows = {i: (15_000.0, 15_000.0, 15_000.0, 15_000.0, 15_000.0, 100.0, 50.0) for i in range(n)}
+    # SA at 3,400: 1 lot margin = 3400 * 20 * 0.11 = 7,480; CF at 15,000: 1 lot margin = 7,500.
+    sa_rows = {i: (3_400.0, 3_400.0, 3_400.0, 3_400.0, 3_400.0, 100.0, 50.0) for i in range(n)}
+
+    class _Rotate(Strategy):
+        def on_bar(self, ctx):
+            if ctx.i == 0:
+                ctx.set_target('CF', 1)
+            elif ctx.i == 1:
+                ctx.set_target('CF', 0)
+                ctx.set_target('SA', 1)
+
+    results = {}
+    for order in (('SA', 'CF'), ('CF', 'SA')):
+        panels = {
+            'SA': build_panel('SA', n, weighted={'session': [1.0] * n},
+                              contracts={'SA509': sa_rows}, contract_by_bar=['SA509'] * n),
+            'CF': build_panel('CF', n, weighted={'session': [1.0] * n},
+                              contracts={'CF509': cf_rows}, contract_by_bar=['CF509'] * n),
+        }
+        ordered = {s: panels[s] for s in order}
+        eng = Engine(build_market(ordered, n), _Rotate(), initial_cash=10_000.0)
+        res = eng.run_backtest(SetupContext, BarContext)
+        results[order] = (
+            eng.broker.net_position('SA'),
+            eng.broker.net_position('CF'),
+            len(res['rejections']),
+            res['equity_records'][-1]['equity'],
+        )
+
+    # Both symbol orderings must rotate cleanly from CF to SA with zero rejections.
+    assert results[('SA', 'CF')] == results[('CF', 'SA')]
+    assert results[('SA', 'CF')][:3] == (1, 0, 0)
+
+
+def test_limit_lock_guard_blocks_same_direction_entries_stops_and_rolls_when_enabled():
+    """Limit-lock guard defaults OFF; when enabled (e.g. 0.035), a one-tick
+    limit-up bar blocks buys (defers) while allowing sells, and a one-tick
+    limit-down bar blocks a long stop exit until the next unlocked bar."""
+    n = 5
+    # Bar 0: normal 100 (prev settle=100)
+    # Bar 1: one-tick limit-up lock at 105 (+5% >= 3.5%) -> buy is blocked & deferred
+    # Bar 2: unlocked bar at 106 (h=107, l=105) -> deferred buy fills @106, stop arms @103
+    # Bar 3: one-tick limit-down lock at 100 (-5.66% <= -3.5%, gaps below stop 103) -> stop SELL blocked!
+    # Bar 4: unlocked bar at 99 (h=100, l=98) -> stop SELL finally fills @99!
+    rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 1000.0),
+        1: (105.0, 105.0, 105.0, 105.0, 105.0, 100.0, 1000.0),
+        2: (106.0, 107.0, 105.0, 106.0, 106.0, 100.0, 1000.0),
+        3: (100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 1000.0),
+        4: (99.0, 100.0, 98.0, 99.0, 99.0, 100.0, 1000.0),
+    }
+
+    class _BuyWithStop(Strategy):
+        def on_bar(self, ctx):
+            if ctx.i == 0:
+                ctx.set_target('SA', 1)
+                ctx.set_stop('SA', price=103.0)
+
+    panel_off = build_panel('SA', n, weighted={'session': [1.0] * n},
+                            contracts={'SA509': rows}, contract_by_bar=['SA509'] * n)
+    eng_off = Engine(build_market({'SA': panel_off}, n), _BuyWithStop(), initial_cash=100_000.0)
+    res_off = eng_off.run_backtest(SetupContext, BarContext)
+    assert res_off['limit_blocks'] == []
+    # Default OFF: fills buy on bar 1 @105 and stops out on bar 3 @100
+    assert res_off['signal_log'][0]['price'] == pytest.approx(105.0)
+    assert res_off['signal_log'][1]['price'] == pytest.approx(100.0)
+
+    panel_on = build_panel('SA', n, weighted={'session': [1.0] * n},
+                           contracts={'SA509': rows}, contract_by_bar=['SA509'] * n)
+    eng_on = Engine(
+        build_market({'SA': panel_on}, n), _BuyWithStop(),
+        initial_cash=100_000.0, limit_lock_pct=0.035,
+    )
+    res_on = eng_on.run_backtest(SetupContext, BarContext)
+    phases = [b['phase'] for b in res_on['limit_blocks']]
+    assert phases == ['signal', 'stop']
+    # Enabled: buy deferred from bar 1 -> fills bar 2 @106; stop blocked bar 3 -> fills bar 4 @99
+    assert res_on['signal_log'][0]['price'] == pytest.approx(106.0)
+    assert res_on['signal_log'][1]['price'] == pytest.approx(99.0)
+
+
+def test_min_volume_skips_illiquid_entries_but_never_traps_exits():
+    n = 4
+    rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 10.0),   # illiquid (< 100)
+        2: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),  # liquid (>= 100)
+        3: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 0.0),    # zero volume on exit bar
+    }
+
+    class _EnterAndExit(Strategy):
+        def on_bar(self, ctx):
+            if ctx.i in (0, 1):
+                ctx.set_target('SA', 1)
+            elif ctx.i == 2:
+                ctx.set_target('SA', 0)
+
+    panel = build_panel('SA', n, weighted={'session': [1.0] * n},
+                        contracts={'SA509': rows}, contract_by_bar=['SA509'] * n)
+    eng = Engine(
+        build_market({'SA': panel}, n), _EnterAndExit(),
+        initial_cash=100_000.0, min_volume=100.0,
+    )
+    res = eng.run_backtest(SetupContext, BarContext)
+    # Bar 1 entry skipped (vol=10 < 100); bar 2 entry filled (vol=500); bar 3 close ALWAYS fills even at vol=0!
+    assert len(res['liquidity_skips']) == 1
+    assert res['liquidity_skips'][0]['bar_index'] == 1
+    assert eng.broker.net_position('SA') == 0
+    assert len(res['trade_logs']) == 1
+
+
+def test_limit_lock_delays_roll_and_skips_locked_liquidation_leg():
+    """A limit-down lock on the old contract delays rolling until unlocked;
+    a limit-down lock during a margin call skips liquidating the locked long leg
+    while still marking the account blown_up once equity hits zero."""
+    # Part 1: Roll delayed on bar 2 (SA509 limit-down locked), completes bar 3.
+    old_rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        2: (95.0, 95.0, 95.0, 95.0, 95.0, 100.0, 500.0),    # -5% one-tick lock!
+        3: (94.0, 95.0, 93.0, 94.0, 94.0, 100.0, 500.0),    # unlocked
+    }
+    new_rows = {
+        i: (102.0, 103.0, 101.0, 102.0, 102.0, 100.0, 500.0)
+        for i in range(4)
+    }
+
+    class _BuyOnce(Strategy):
+        def on_bar(self, ctx):
+            if ctx.i == 0:
+                ctx.set_target('SA', 1)
+
+    panel = build_panel(
+        'SA', 4,
+        weighted={'session': [1.0] * 4},
+        contracts={'SA509': old_rows, 'SA601': new_rows},
+        contract_by_bar=['SA509', 'SA509', 'SA601', 'SA601'],
+    )
+    eng = Engine(
+        build_market({'SA': panel}, 4), _BuyOnce(),
+        initial_cash=100_000.0, limit_lock_pct=0.035,
+    )
+    res = eng.run_backtest(SetupContext, BarContext)
+    assert any(b['phase'] == 'roll_close' and b['bar_index'] == 2 for b in res['limit_blocks'])
+    assert eng._current_contract('SA') == 'SA601'
+
+    # Part 2: Forced liquidation skips limit-down locked long leg; equity <= 0 still blows up.
+    crash_rows = {
+        0: (1000.0, 1005.0, 995.0, 1000.0, 1000.0, 100.0, 500.0),
+        1: (1000.0, 1005.0, 995.0, 1000.0, 1000.0, 100.0, 500.0),
+        2: (400.0, 400.0, 400.0, 400.0, 400.0, 100.0, 500.0),   # -60% one-tick limit-down lock
+    }
+    panel_crash = build_panel(
+        'SA', 3, weighted={'session': [1.0] * 3},
+        contracts={'SA509': crash_rows}, contract_by_bar=['SA509'] * 3,
+    )
+    eng2 = Engine(
+        build_market({'SA': panel_crash}, 3), _BuyOnce(),
+        initial_cash=5_000.0, limit_lock_pct=0.035,
+    )
+    res2 = eng2.run_backtest(SetupContext, BarContext)
+    assert any(b['phase'] == 'liquidation' for b in res2['limit_blocks'])
+    assert res2['blown_up'] is True
+    assert res2['liquidation_count'] == 0
+
+
+
+
+

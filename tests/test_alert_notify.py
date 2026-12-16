@@ -653,3 +653,164 @@ def test_cmd_alert_does_not_mark_inflight_web_runs_interrupted(monkeypatch):
     finally:
         store_module.set_adopt_orphans_on_connect(True)
 
+
+def test_telegram_formats_capital_sizing_and_roll_reminders(monkeypatch):
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content.decode('utf-8')))
+        return httpx.Response(200, json={'ok': True, 'result': {'message_id': 99}})
+
+    monkeypatch.setattr(notifiers, '_HTTP_TRANSPORT', httpx.MockTransport(handler))
+    provider = notifiers.get_provider('telegram')
+    cfg = provider.validate_config({'bot_token': '123456:ABCDEF', 'chat_id': '777'})
+
+    report = {
+        'event': 'futuresview.alert_report',
+        'trigger': 'schedule',
+        'generated_at': '2026-11-19T15:30:00+08:00',
+        'run_date': '2026-11-19',
+        'run_time_label': '2026-11-19 15:30',
+        'data_update': {'skipped': False, 'updated': ['SA'], 'stale': [], 'failed': {}},
+        'data_warnings': [],
+        'monitors': [{
+            'id': 'm-cap',
+            'name': '趋势仓位监控',
+            'strategy': 'double_ma',
+            'params': {},
+            'cash': 300_000.0,
+            'ref_cash': 300_000.0,
+            'equity': 312_400.0,
+            'margin_used': 45_000.0,
+            'available': 267_400.0,
+            'asof': '2026-11-19',
+            'blown_up': False,
+            'error': None,
+            'symbols': [
+                {
+                    'symbol': 'SA', 'name_zh': '纯碱', 'contract': 'SA509',
+                    'holding': 'long', 'held_lots': 3, 'delta_lots': 2, 'target_lots': 5,
+                    'est_margin': 18_500.0, 'operation': 'add',
+                    'entry_price': 1520.0, 'last_price': 1550.0,
+                    'stop': {'price': 1480.0, 'distance': None},
+                    'take_profit': {'price': None, 'distance': None},
+                    'roll': {
+                        'status': 'due',
+                        'from_contract': 'SA509',
+                        'to_contract': 'SA601',
+                        'roll_date': '2026-11-20',
+                        'days_left': 1,
+                    },
+                },
+            ],
+        }],
+    }
+
+    res_zh = provider.send('c1', 'TG', cfg, report, language='zh')
+    assert res_zh.ok is True
+    zh_text = seen[-1]['text']
+    assert '300,000' in zh_text
+    assert '312,400' in zh_text
+    assert '🔄 换月提醒' in zh_text
+    assert 'SA509 → SA601' in zh_text
+    assert '18,500' in zh_text
+    assert '+2' in zh_text
+
+    res_en = provider.send('c1', 'TG', cfg, report, language='en')
+    assert res_en.ok is True
+    en_text = seen[-1]['text']
+    assert '🔄 Roll Reminders' in en_text
+    assert 'SA509 → SA601' in en_text
+    assert '300,000' in en_text
+
+
+def test_monitor_cash_and_start_api_and_sqlite_schema_migration(client, tmp_path):
+    # 1. Monitor CRUD persists custom cash & start, and editing them invalidates snapshot.
+    r = client.post('/api/alerts/monitors', json={
+        'name': '大资金监控',
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'cash': 500_000.0,
+        'start': '2020-01-01',
+        'notify_enabled': True,
+    })
+    assert r.status_code == 201, r.text
+    mon = r.json()
+    assert mon['cash'] == pytest.approx(500_000.0)
+    assert mon['start'] == '2020-01-01'
+
+    # Preview with matching cash & start saves snapshot onto the monitor.
+    prev = client.post('/api/alerts/preview', json={
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'cash': 500_000.0,
+        'start': '2020-01-01',
+        'monitor_id': mon['id'],
+    })
+    assert prev.status_code == 200
+    job_id = prev.json()['job_id']
+    for _ in range(100):
+        st = client.get(f'/api/jobs/{job_id}').json()
+        if st['status'] in ('done', 'error'):
+            break
+        time.sleep(0.02)
+    assert st['status'] == 'done'
+    assert st['result']['ref_cash'] == pytest.approx(500_000.0)
+
+    # Updating cash clears the stale cached snapshot.
+    upd = client.put(f"/api/alerts/monitors/{mon['id']}", json={
+        'name': '大资金监控',
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'cash': 250_000.0,
+        'start': '2020-01-01',
+        'notify_enabled': True,
+    })
+    assert upd.status_code == 200
+    assert upd.json()['cash'] == pytest.approx(250_000.0)
+    assert upd.json()['last_snapshot'] is None
+
+    # 2. Legacy SQLite schema without cash / start / config_json migrates cleanly on connect.
+    import sqlite3
+    legacy_db = tmp_path / 'legacy.db'
+    raw = sqlite3.connect(legacy_db)
+    raw.executescript(
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at REAL NOT NULL,
+            strategy TEXT, symbols TEXT, start TEXT, end TEXT,
+            cash REAL, slippage REAL, params_json TEXT, status TEXT NOT NULL,
+            metrics_json TEXT, artifact_path TEXT, error TEXT
+        );
+        CREATE TABLE alert_monitors (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '',
+            strategy TEXT NOT NULL, symbols_json TEXT NOT NULL,
+            params_json TEXT NOT NULL DEFAULT '{}', notify_enabled INTEGER NOT NULL DEFAULT 1,
+            last_snapshot_json TEXT, last_checked_at REAL, last_error TEXT,
+            created_at REAL NOT NULL, updated_at REAL NOT NULL
+        );
+        INSERT INTO alert_monitors (id, name, strategy, symbols_json, params_json, notify_enabled, created_at, updated_at)
+        VALUES ('old-1', 'Old', 'double_ma', '["SA"]', '{}', 1, 1700000000.0, 1700000000.0);
+        """,
+    )
+    raw.commit()
+    raw.close()
+
+    store_module.close()
+    store_module.DB_PATH = str(legacy_db)
+    migrated = store_module.get_alert_monitor('old-1')
+    assert migrated is not None
+    assert migrated['cash'] == pytest.approx(100_000.0)
+    assert migrated['start'] is None
+
+    run_id = store_module.create_run(
+        kind='backtest', strategy='DoubleMA', symbols=['SA'],
+        config={'roll_mode': 'oi', 'limit_lock_pct': 0.035},
+    )
+    run_row = store_module.get_run(run_id)
+    assert run_row['config'] == {'roll_mode': 'oi', 'limit_lock_pct': 0.035}
+
+

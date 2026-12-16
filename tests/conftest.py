@@ -46,9 +46,9 @@ def build_panel(symbol, n_bars, weighted=None, contracts=None, contract_by_bar=N
     )
 
 
-def build_market(products: dict, n_bars: int):
+def build_market(products: dict, n_bars: int, start: str = '2024-01-01'):
     dates = np.array(
-        [np.datetime64('2024-01-01') + np.timedelta64(i, 'D') for i in range(n_bars)],
+        [np.datetime64(start) + np.timedelta64(i, 'D') for i in range(n_bars)],
         dtype='datetime64[D]',
     )
     return MarketData(dates=dates, products=products)

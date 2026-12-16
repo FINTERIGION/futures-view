@@ -13,7 +13,7 @@ import {
 } from './workspaceStore'
 
 const DRAWER_TABS: DrawerTab[] = ['alerts', 'backtest', 'runs']
-const SERIES_RE = /^(weighted|main|m(0[1-9]|1[0-2]))$/
+const SERIES_RE = /^(weighted|main|main_adj|m(0[1-9]|1[0-2]))$/
 
 function parseBarSeries(raw: string | null): BarSeries | null {
   if (!raw) return null

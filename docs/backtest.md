@@ -15,6 +15,9 @@ python main.py backtest --symbols CF FG --start 2020-01-01 --end 2026-12-31 --st
 | `--cash` | `float > 0` | `100000` | Initial account equity (CNY) |
 | `--strategy` | `str` | `double_ma` | Discovered short name or `module.path:ClassName` |
 | `--slippage` | `float >= 0` | `0` | Slippage in ticks (`slippage * tick_size` per fill) |
+| `--roll-mode` | `calendar \| oi` | `calendar` | Contract roll schedule: fixed calendar or causal OI overtake (`confirm_days=2` + calendar deadline) |
+| `--limit-lock` | `float in [0, 1)` | `0` | One-tick limit-up/down lock threshold (e.g. `0.035`); `0` disables the guard |
+| `--min-volume` | `float >= 0` | `0` | Minimum contract session volume for non-reducing entries (`0` disables; exits are never trapped) |
 | `--lots` | `int` | `1` | Override `params['lots']` |
 | `--param` | `NAME=VALUE` | — | Override strategy parameter (repeatable; casts `int` → `float` → `bool` → `str`) |
 | `--update-data` | `flag` | `False` | Run data sync before backtest |
@@ -28,7 +31,7 @@ Signals compute on `{SYMBOL}_weighted.csv`; orders fill on `{SYMBOL}.csv` agains
 
 | Phase | Operations |
 | --- | --- |
-| `OPEN` | 1. Roll open position if calendar contract changed.<br>2. Fill yesterday's queued orders at today's open (± slippage) after margin check.<br>3. Arm or update resting stop / take-profit levels. |
+| `OPEN` | 1. Defer dark bars and complete contract rolls across all live symbols.<br>2. Fill yesterday's queued orders at today's open (± slippage) in risk-first priority order (**closes/reductions → exposure-shrinking flips → opens/adds**) so closing one product frees margin before opening another regardless of `symbols` order.<br>3. Arm or update resting stop / take-profit levels. |
 | `INTRABAR` | Check armed stop and take-profit against contract `high` / `low`:<br>- Gap past level at open fills at open.<br>- If both hit on the same bar, **stop** wins.<br>- Stop pays slippage; take-profit fills as a limit order (no slippage). |
 | `SIGNAL` | Run `strategy.on_bar(ctx)`. Orders queued here never fill on the current bar. |
 | `SETTLE` | Mark positions to settlement price. If `available < 0`, force-liquidate all positions at settle (± slippage). If `equity <= 0` after liquidation, set `blown_up = True` and terminate run. |
@@ -36,13 +39,20 @@ Signals compute on `{SYMBOL}_weighted.csv`; orders fill on `{SYMBOL}.csv` agains
 ## Engine Rules
 
 ### Contract Rolls
+- **Roll modes (`--roll-mode`)**:
+  - `calendar` (default): Fixed roll date on the 1st calendar day `roll_lead_months` before delivery.
+  - `oi`: Strictly causal forward-only open-interest overtake — rolls at day `t+1` open after a strictly later main contract holds higher OI (with positive volume) for 2 consecutive sessions, bounded by the calendar roll date as a hard deadline.
 - **Single-leg invariant**: Each product holds at most one contract at a time. Rolling closes the old contract and opens the new contract at their respective open prices.
 - **Dark old contract (still active)**: Roll defers until the old contract prints a session; queued orders remain targeted at the old leg and defer with it.
 - **Dark old contract (expired/delisted)**: Position closes at its last carried settlement mark, opens on the new contract at open, and increments `stranded_rolls`.
 - **Bracket re-anchoring**: Both `distance` and `price` specs shift by the realized roll basis (`new_open - old_ref`), preserving original entry-relative stop/TP distances across contract rolls.
 
-### Margin & Capital Guards
+### Margin, Realism & Capital Guards
+- **Two-pass OPEN execution**: Closes and partial reductions run before opens and adds across all live products, eliminating symbol-order bias when rotating capital on rebalance bars.
 - **Pre-fill margin check**: At `OPEN`, orders that increase margin requirements beyond current equity are rejected (`n_rejected_orders` increments; orders are not replayed). Risk-reducing orders (closes, partial reductions, flips to lower-margin exposure), rolls, and forced liquidations bypass this check.
+- **Close-today commission (平今手续费)**: Products declaring optional `close_today_rate` or `close_today_per_lot` in `datafeed/products.json` automatically apply that fee (including `0.0` for free close-today) to lots opened and closed on the same bar.
+- **Limit-lock guard (`--limit-lock`, default OFF `0`)**: When enabled (`> 0`), bars with zero OHLC range and directional move vs. previous settle `>= limit_lock_pct` block same-direction fills (defers signal orders, delays rolls, holds intrabar stops/TPs, skips locked liquidation legs) and record `limit_blocks` (`n_limit_blocks`). Opposite-direction fills remain allowed.
+- **Liquidity floor (`--min-volume`, default OFF `0`)**: When enabled (`> 0`), non-reducing entries on contracts with session `volume < min_volume` are skipped and recorded in `liquidity_skips` (`n_liquidity_skips`). Risk-reducing closes are never blocked.
 - **Account blow-up**: If `equity <= 0` after `SETTLE` forced liquidation, remaining bars are skipped and `blown_up = True`.
 - **Slippage**: Applied as `slippage * tick_size` against market-style fills (open orders, both legs of a roll, triggered stops, forced liquidations). Take-profit fills are unslipped.
 
@@ -70,5 +80,5 @@ Saved to `--results-dir` with timestamp `<ts>` (`YYYYMMDD_HHMMSS`):
 | **Risk-Adjusted** | `sharpe_ratio`, `sortino_ratio`, `calmar_ratio` (excess over `DEFAULT_RISK_FREE_RATE = 0.03`, annualized by actual bars/year) |
 | **Drawdown** | `max_drawdown` (%), `max_drawdown_recovery_days` (`int \| None`) |
 | **Trades** | `n_trades`, `n_winning`, `n_losing`, `win_rate` (%), `profit_loss_ratio`, `profit_factor`, `expectancy`, `avg_win`, `avg_loss`, `avg_holding_days` |
-| **Capital & Health** | `capital_exposure` (%), `turnover` (x), `n_forced_liquidations`, `n_rejected_orders`, `blown_up`, `reconciliation_drift` |
+| **Capital & Health** | `capital_exposure` (%), `turnover` (x), `n_forced_liquidations`, `n_rejected_orders`, `n_limit_blocks`, `n_liquidity_skips`, `blown_up`, `reconciliation_drift` |
 | **Breakdowns** | `by_symbol` (`{sym: {n_trades, win_rate, net_pnl, expectancy}}`), `by_exit_reason` (`{reason: {n_trades, share, win_rate, net_pnl, expectancy}}`) |

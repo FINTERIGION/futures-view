@@ -1,26 +1,22 @@
-"""Last-bar alert snapshot: pending action, contract, stop / take-profit.
-
-Lots are computed internally (a risk sizer would otherwise flatten) and must
-not appear in the payload.
-"""
+"""Last-bar alert snapshot: pending action, contract, capital sizing, roll & brackets."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from core.alert import classify_operation, run_alert_snapshot
+from core.alert import DEFAULT_ALERT_CASH, classify_operation, run_alert_snapshot
 from strategies.base import Strategy
 from strategies.double_ma import DoubleMaStrategy
 from tests.conftest import build_market, build_panel
 
 
-def _flat_market(n_bars, price=100.0, symbol='SA', contract='SA509'):
+def _flat_market(n_bars, price=100.0, symbol='SA', contract='SA509', start='2024-01-01'):
     close = np.full(n_bars, price, dtype='float64')
-    return _price_market(close, symbol=symbol, contract=contract)
+    return _price_market(close, symbol=symbol, contract=contract, start=start)
 
 
-def _price_market(closes, symbol='SA', contract='SA509'):
+def _price_market(closes, symbol='SA', contract='SA509', start='2024-01-01'):
     close = np.asarray(closes, dtype='float64')
     n = len(close)
     contracts = {
@@ -40,23 +36,24 @@ def _price_market(closes, symbol='SA', contract='SA509'):
         contracts=contracts,
         contract_by_bar=[contract] * n,
     )
-    return build_market({symbol: panel}, n)
+    return build_market({symbol: panel}, n, start=start)
 
 
 def _row(snap, symbol='SA'):
     return next(r for r in snap['symbols'] if r['symbol'] == symbol)
 
 
-def _assert_no_lots(snap):
-    forbidden = {'size', 'lots', 'pending', 'position', 'cash'}
-    stack = [snap]
-    while stack:
-        obj = stack.pop()
-        if isinstance(obj, dict):
-            assert forbidden.isdisjoint(obj), obj.keys()
-            stack.extend(obj.values())
-        elif isinstance(obj, list):
-            stack.extend(obj)
+def _assert_capital_fields(snap, expected_cash=DEFAULT_ALERT_CASH):
+    assert snap['ref_cash'] == pytest.approx(expected_cash)
+    assert isinstance(snap['equity'], (int, float))
+    assert isinstance(snap['margin_used'], (int, float))
+    assert isinstance(snap['available'], (int, float))
+    for row in snap['symbols']:
+        assert isinstance(row['held_lots'], int) and row['held_lots'] >= 0
+        assert isinstance(row['delta_lots'], int)
+        assert isinstance(row['target_lots'], int)
+        assert 'est_margin' in row
+        assert 'roll' in row
 
 
 class _TargetStrategy(Strategy):
@@ -123,7 +120,11 @@ def test_double_ma_first_signal_on_an_uptrend_is_open_long():
     assert row['contract'] == 'SA509'
     assert snap['asof'] == '2024-01-05'
     assert snap['blown_up'] is False
-    _assert_no_lots(snap)
+    assert row['held_lots'] == 0
+    assert row['delta_lots'] > 0
+    assert row['target_lots'] == row['delta_lots']
+    assert row['est_margin'] > 0
+    _assert_capital_fields(snap)
 
 
 def test_double_ma_stays_hold_after_the_uptrend_is_already_on():
@@ -137,7 +138,10 @@ def test_double_ma_stays_hold_after_the_uptrend_is_already_on():
     assert row['holding'] == 'long'
     assert row['entry_price'] == pytest.approx(15.0)
     assert row['last_price'] == pytest.approx(17.0)
-    _assert_no_lots(snap)
+    assert row['held_lots'] > 0
+    assert row['delta_lots'] == 0
+    assert row['target_lots'] == row['held_lots']
+    _assert_capital_fields(snap)
 
 
 def test_double_ma_first_signal_on_a_downtrend_is_open_short():
@@ -151,7 +155,9 @@ def test_double_ma_first_signal_on_a_downtrend_is_open_short():
     assert row['holding'] == 'flat'
     assert row['entry_price'] is None
     assert row['last_price'] == pytest.approx(16.0)
-    _assert_no_lots(snap)
+    assert row['delta_lots'] < 0
+    assert row['target_lots'] == row['delta_lots']
+    _assert_capital_fields(snap)
 
 
 def test_double_ma_cross_to_the_other_side_is_a_reverse():
@@ -168,7 +174,10 @@ def test_double_ma_cross_to_the_other_side_is_a_reverse():
     assert row['holding'] == 'short'
     assert row['entry_price'] == pytest.approx(100.0)
     assert row['last_price'] == pytest.approx(200.0)
-    _assert_no_lots(snap)
+    assert row['held_lots'] > 0
+    assert row['delta_lots'] > row['held_lots']
+    assert row['target_lots'] > 0
+    _assert_capital_fields(snap)
 
 
 def test_scripted_close_and_add_and_reduce():
@@ -192,7 +201,7 @@ def test_new_entry_reports_stop_distance_not_a_price():
     assert row['operation'] == 'open_long'
     assert row['stop'] == {'price': None, 'distance': 5.0}
     assert row['take_profit'] == {'price': None, 'distance': 10.0}
-    _assert_no_lots(snap)
+    _assert_capital_fields(snap)
 
 
 def test_resting_bracket_is_an_absolute_price_once_the_entry_has_filled():
@@ -204,7 +213,7 @@ def test_resting_bracket_is_an_absolute_price_once_the_entry_has_filled():
     assert row['stop']['distance'] is None
     assert row['take_profit']['price'] == pytest.approx(110.0)
     assert row['take_profit']['distance'] is None
-    _assert_no_lots(snap)
+    _assert_capital_fields(snap)
 
 
 def test_empty_strategy_is_flat_with_the_calendar_contract():
@@ -224,7 +233,11 @@ def test_empty_strategy_is_flat_with_the_calendar_contract():
     assert row['contract'] == 'SAC1'
     assert row['stop'] == {'price': None, 'distance': None}
     assert row['take_profit'] == {'price': None, 'distance': None}
-    _assert_no_lots(snap)
+    assert row['held_lots'] == 0
+    assert row['delta_lots'] == 0
+    assert row['target_lots'] == 0
+    assert row['est_margin'] == 0.0
+    _assert_capital_fields(snap)
 
 
 def test_flat_or_closing_after_a_prior_trade_does_not_leak_sticky_distance_specs():
@@ -292,4 +305,109 @@ def test_last_bar_trailing_stop_update_and_cancel_are_reflected_in_snapshot():
     reversed_row = _row(run_alert_snapshot(_flat_market(2), _Trailing, {'mode': 'reverse'}))
     assert reversed_row['operation'] == 'reverse'
     assert reversed_row['stop'] == {'price': None, 'distance': None}
+
+
+def test_custom_cash_scales_risk_sized_lots_and_validates_positive():
+    class _EquitySizer(Strategy):
+        def setup(self, ctx):
+            pass
+
+        def on_bar(self, ctx):
+            # Target 1 lot per 100k equity.
+            lots = max(1, int(ctx.equity // 100_000))
+            ctx.set_target('SA', lots)
+
+    small = run_alert_snapshot(_flat_market(1, price=1500.0), _EquitySizer, {}, cash=100_000.0)
+    big = run_alert_snapshot(_flat_market(1, price=1500.0), _EquitySizer, {}, cash=500_000.0)
+
+    assert small['ref_cash'] == pytest.approx(100_000.0)
+    assert big['ref_cash'] == pytest.approx(500_000.0)
+    assert _row(small)['delta_lots'] == 1
+    assert _row(small)['target_lots'] == 1
+    assert _row(big)['delta_lots'] == 5
+    assert _row(big)['target_lots'] == 5
+    assert _row(big)['est_margin'] == pytest.approx(_row(small)['est_margin'] * 5, rel=1e-4)
+
+    with pytest.raises(ValueError, match='cash'):
+        run_alert_snapshot(_flat_market(1), _EquitySizer, {}, cash=0)
+    with pytest.raises(ValueError, match='cash'):
+        run_alert_snapshot(_flat_market(1), _EquitySizer, {}, cash=float('nan'))
+
+
+def test_roll_notices_for_due_upcoming_deferred_oi_and_closing():
+    # SA has main_months=[1, 5, 9], lead_months=1 -> SA509 rolls on 2025-08-01 to SA601.
+    # 1) Last bar is 2025-07-31 (Thursday) -> next weekday 2025-08-01 >= roll_date -> status='due'.
+    due_mkt = _flat_market(2, price=1500.0, symbol='SA', contract='SA509', start='2025-07-30')
+    due_snap = run_alert_snapshot(due_mkt, _TargetStrategy, {'script': {0: 1}})
+    due_row = _row(due_snap)
+    assert due_row['operation'] == 'hold'
+    assert due_row['roll'] == {
+        'status': 'due',
+        'from_contract': 'SA509',
+        'to_contract': 'SA601',
+        'roll_date': '2025-08-01',
+        'days_left': 1,
+    }
+
+    # 2) Last bar is 2025-07-28 (Monday) -> 4 calendar days left (<= 5) -> status='upcoming'.
+    up_mkt = _flat_market(2, price=1500.0, symbol='SA', contract='SA509', start='2025-07-27')
+    up_snap = run_alert_snapshot(up_mkt, _TargetStrategy, {'script': {0: 1}})
+    up_row = _row(up_snap)
+    assert up_row['roll'] == {
+        'status': 'upcoming',
+        'from_contract': 'SA509',
+        'to_contract': 'SA601',
+        'roll_date': '2025-08-01',
+        'days_left': 4,
+    }
+
+    # 3) Closing on the last bar suppresses roll reminders because target exposure is 0.
+    close_snap = run_alert_snapshot(due_mkt, _TargetStrategy, {'script': {0: 1, 1: 0}})
+    assert _row(close_snap)['operation'] == 'close'
+    assert _row(close_snap)['roll'] is None
+
+    # 4) Deferred roll: bar 0 signals, bar 1 fills SA509, bar 2 switches contract_by_bar to SA601 without a bar-2 print.
+    contracts = {
+        'SA509': {
+            0: (1500.0, 1505.0, 1495.0, 1500.0, 1500.0, 100.0, 100.0),
+            1: (1500.0, 1505.0, 1495.0, 1500.0, 1500.0, 100.0, 100.0),
+            2: (1500.0, 1505.0, 1495.0, 1500.0, 1500.0, 100.0, 100.0),
+        },
+        # SA601 missing on bar 2 forces the engine to defer the roll.
+        'SA601': {
+            0: (1520.0, 1525.0, 1515.0, 1520.0, 1520.0, 100.0, 100.0),
+        },
+    }
+    panel = build_panel(
+        'SA', 3,
+        weighted={
+            'open': [1500.0] * 3, 'high': [1505.0] * 3, 'low': [1495.0] * 3,
+            'close': [1500.0] * 3, 'settle': [1500.0] * 3,
+            'oi': [100.0] * 3, 'volume': [100.0] * 3, 'session': [1.0] * 3,
+        },
+        contracts=contracts,
+        contract_by_bar=['SA509', 'SA509', 'SA601'],
+    )
+    def_mkt = build_market({'SA': panel}, 3, start='2025-06-10')
+    def_snap = run_alert_snapshot(def_mkt, _TargetStrategy, {'script': {0: 1}})
+    assert _row(def_snap)['roll'] == {
+        'status': 'due',
+        'from_contract': 'SA509',
+        'to_contract': 'SA601',
+        'roll_date': '2025-06-12',
+        'days_left': 0,
+    }
+
+    # 5) OI-driven causal roll triggered at final bar's close -> status='due' for next open.
+    oi_mkt = _flat_market(2, price=1500.0, symbol='SA', contract='SA509', start='2025-06-10')
+    oi_mkt.products['SA'].oi_roll_pending = {'from_contract': 'SA509', 'to_contract': 'SA601'}
+    oi_snap = run_alert_snapshot(oi_mkt, _TargetStrategy, {'script': {0: 1}})
+    assert _row(oi_snap)['roll'] == {
+        'status': 'due',
+        'from_contract': 'SA509',
+        'to_contract': 'SA601',
+        'roll_date': '2025-06-12',
+        'days_left': 0,
+    }
+
 

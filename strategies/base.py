@@ -103,6 +103,23 @@ class SetupContext:
     def oi(self, sym: str) -> np.ndarray:
         return guard(self._weighted(sym, 'oi'), name=f'{sym}.oi')
 
+    def adjusted_ohlc(self, sym: str, *, anchor: str = 'first') -> dict[str, np.ndarray]:
+        """Multiplicatively roll-adjusted OHLC+settle of ``sym``'s execution leg.
+
+        ``anchor='first'`` (default) is strictly causal (appending future bars
+        never alters historical prices). Returns ``open``, ``high``, ``low``,
+        ``close``, ``settle``, ``real_close``, ``scale``, and ``valid``.
+        """
+        return self._engine.market.products[sym].adjusted_ohlc(anchor=anchor)
+
+    def carry(
+        self, sym: str, *, min_months: int = 1, max_months: int = 14,
+    ) -> np.ndarray:
+        """Strictly causal annualized near-vs-far log carry ``log(near/far)*(12/dm)``."""
+        return self._engine.market.products[sym].carry(
+            self.dates, min_months=min_months, max_months=max_months,
+        )
+
     def add_indicator(self, name: str, sym: str, array, *, allow_gaps: bool = False) -> None:
         """Register a precomputed full-series indicator.
 
@@ -181,6 +198,42 @@ class BarContext:
 
     def contract(self, sym: str) -> str:
         return self._engine.market.products[sym].active_contract(self.i)
+
+    def held_contract(self, sym: str) -> Optional[str]:
+        """Physical contract ``sym`` is currently positioned in, or None when flat."""
+        return self._engine._current_contract(sym)
+
+    def avg_entry(self, sym: str) -> Optional[float]:
+        """Weighted-average entry price on ``sym``'s held contract, or None when flat."""
+        code = self._engine._current_contract(sym)
+        if not code:
+            return None
+        pos = self._engine.broker.positions.get((sym, code))
+        return float(pos.avg_entry) if pos is not None and pos.size != 0 else None
+
+    def last_mark(self, sym: str) -> Optional[float]:
+        """Most recent carried mark price on ``sym``'s held contract, or None when flat."""
+        code = self._engine._current_contract(sym)
+        if not code:
+            return None
+        pos = self._engine.broker.positions.get((sym, code))
+        return float(pos.last_mark) if pos is not None and pos.size != 0 else None
+
+    def real_bar(self, sym: str, contract: Optional[str] = None) -> Optional[Bar]:
+        """Today's physical OHLCV ``Bar`` on ``contract`` (default: held leg,
+        else today's active calendar contract), or None if it did not print."""
+        code = contract or self._engine._current_contract(sym) or self.contract(sym)
+        if not code:
+            return None
+        row = self._engine._row_for(sym, code, self.i)
+        if row is None:
+            return None
+        # ContractSeries.ohlcv order: open, high, low, close, settle, oi, volume
+        return Bar(
+            open=float(row[0]), high=float(row[1]), low=float(row[2]),
+            close=float(row[3]), settle=float(row[4]),
+            volume=float(row[6]), oi=float(row[5]),
+        )
 
     def _valuation(self):
         lookup = self._engine.settle_lookup(self.i)
@@ -326,6 +379,11 @@ class BarContext:
     def cancel_take_profit(self, sym: str) -> None:
         self._engine.tp_spec.pop(sym, None)
         self._engine.live_tp.pop(sym, None)
+
+    def take_profit_price(self, sym: str) -> Optional[float]:
+        """Price of ``sym``'s currently resting take-profit on the held contract, or None."""
+        live = self._engine.live_tp.get(sym)
+        return float(live['price']) if live is not None else None
 
     # ------------------------------------------------------------------
     # Sizing

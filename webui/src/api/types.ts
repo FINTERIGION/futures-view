@@ -10,6 +10,8 @@ export interface ProductCosts {
   commission_mode: 'rate' | 'per_lot'
   commission_rate: number | null
   commission_per_lot: number | null
+  close_today_rate?: number | null
+  close_today_per_lot?: number | null
 }
 
 export interface RollRule {
@@ -38,6 +40,8 @@ export interface Product {
   margin_rate?: number
   commission_rate?: number | null
   commission_per_lot?: number | null
+  close_today_rate?: number | null
+  close_today_per_lot?: number | null
   main_months?: number[]
   roll_lead_months?: number
   costs: ProductCosts
@@ -55,6 +59,8 @@ export interface ProductInput {
   margin_rate?: number | null
   commission_rate?: number | null
   commission_per_lot?: number | null
+  close_today_rate?: number | null
+  close_today_per_lot?: number | null
   main_months?: number[] | null
   roll_lead_months?: number | null
 }
@@ -65,7 +71,8 @@ export interface ExchangeMeta {
   default_roll_lead_months: number
 }
 
-export type BarSeries = 'weighted' | 'main' | `m${string}`
+export type BarSeries = 'weighted' | 'main' | 'main_adj' | `m${string}`
+export type RollMode = 'calendar' | 'oi'
 
 export interface Bar {
   date: string
@@ -107,6 +114,8 @@ export interface StrategyInfo {
    * edits. A param left out runs at its default. */
   space: Record<string, SpaceSpec>
   space_error: string | null
+  /** Optional validated list of recommended product codes declared on the strategy. */
+  recommended_symbols?: string[]
   /** Why this entry cannot run: its module failed to import, its class
    * clashed with another's short name, or a declaration could not be read.
    * Non-empty means the form offers it disabled, with these messages. */
@@ -208,6 +217,12 @@ export interface TradeLog {
   close_bar: number | null
 }
 
+export interface BacktestConfig {
+  roll_mode?: RollMode
+  limit_lock_pct?: number
+  min_volume?: number
+}
+
 export interface RunSummary {
   id: string
   kind: string
@@ -220,6 +235,7 @@ export interface RunSummary {
   slippage: number | null
   status: string
   params: Record<string, unknown>
+  config?: BacktestConfig
   metrics: Metrics | null
   error: string | null
 }
@@ -262,20 +278,37 @@ export interface AlertLevel {
   distance: number | null
 }
 
+export interface AlertRollInfo {
+  status: 'due' | 'upcoming'
+  from_contract: string
+  to_contract: string
+  roll_date: string
+  days_left: number
+}
+
 export interface AlertSymbolRow {
   symbol: string
   contract: string
   holding?: AlertHolding
+  held_lots?: number
+  delta_lots?: number
+  target_lots?: number
+  est_margin?: number | null
   operation: AlertOperation
   entry_price?: number | null
   last_price?: number | null
   stop: AlertLevel
   take_profit: AlertLevel
+  roll?: AlertRollInfo | null
 }
 
 export interface AlertSnapshot {
   asof: string | null
   blown_up: boolean
+  ref_cash?: number
+  equity?: number
+  margin_used?: number
+  available?: number
   symbols: AlertSymbolRow[]
 }
 
@@ -285,6 +318,8 @@ export interface AlertMonitor {
   strategy: string
   symbols: string[]
   params: Record<string, unknown>
+  cash?: number
+  start?: string | null
   notify_enabled: boolean
   created_at: number
   updated_at: number
@@ -298,6 +333,8 @@ export interface AlertMonitorInput {
   strategy: string
   symbols: string[]
   params?: Record<string, unknown>
+  cash?: number
+  start?: string | null
   notify_enabled?: boolean
 }
 
@@ -307,6 +344,8 @@ export interface AlertMonitorImportItem {
   strategy: string
   symbols: string[]
   params?: Record<string, unknown>
+  cash?: number
+  start?: string | null
   notify_enabled?: boolean
   created_at?: number
 }

@@ -481,6 +481,7 @@ input[type='radio'] {
    ============================================================================ */
 
 .dtable-wrap {
+  max-width: 100%;
   overflow: auto;
   border-radius: var(--radius);
   border: 1px solid var(--border);
@@ -531,6 +532,16 @@ table.dtable {
 .dtable .col-num {
   text-align: right;
   font-variant-numeric: tabular-nums;
+}
+
+.dtable td.col-wrap {
+  white-space: normal;
+  overflow-wrap: break-word;
+  line-height: 1.5;
+}
+
+.dtable td.col-wrap .col-wrap-content {
+  min-width: 140px;
 }
 
 .dtable th.col-num + th:not(.col-num),
@@ -591,6 +602,7 @@ table.dtable {
   display: flex;
   flex-direction: column;
   gap: var(--sp-3);
+  min-width: 0;
 }
 
 .alerts-toolbar {
@@ -673,6 +685,80 @@ table.dtable {
 .alert-signal.op-reverse {
   border-color: color-mix(in srgb, var(--danger) 28%, transparent);
   background: var(--danger-bg);
+}
+
+.alert-signal.op-roll {
+  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.alert-capital-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 6px 10px;
+  margin-bottom: var(--sp-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.alert-capital-strip strong {
+  color: var(--text);
+  font-weight: 600;
+  margin-left: 4px;
+}
+
+.alert-contract-cell {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.alert-roll-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.alert-roll-badge.is-due {
+  background: var(--warning-bg);
+  color: var(--warning);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+.alert-roll-badge.is-upcoming {
+  background: var(--surface-3);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.backtest-advanced-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.backtest-advanced-toggle:hover {
+  color: var(--text);
 }
 
 .alert-operation {

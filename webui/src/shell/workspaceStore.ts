@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { BarSeries } from '../api/types'
+import type { BarSeries, RollMode } from '../api/types'
 
 export type DrawerTab = 'alerts' | 'backtest' | 'runs'
 
@@ -10,6 +10,9 @@ export interface BacktestPrefill {
   end?: string
   cash?: number
   slippage?: number
+  roll_mode?: RollMode
+  limit_lock_pct?: number
+  min_volume?: number
   params: Record<string, unknown>
 }
 
@@ -17,6 +20,8 @@ export interface AlertPrefill {
   strategy: string
   symbols: string[]
   params: Record<string, unknown>
+  cash?: number
+  start?: string | null
 }
 
 export interface ChartFocusRange {

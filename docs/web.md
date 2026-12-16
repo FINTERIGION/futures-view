@@ -29,12 +29,12 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | Area | Capabilities |
 | --- | --- |
 | **Product Sidebar** | View product data coverage (fresh / stale / empty), select charted product, toggle backtest universe checkboxes, trigger per-product or full data sync, add/edit product specs (`datafeed/products.json`). |
-| **Main Chart** | Daily candlesticks across contract series (`weighted` OI-weighted continuous, `main` roll-calendar continuous, or `m01`–`m12` month continuous), latest daily HUD, roll markers, up to 4 stacked sub-pane indicators, and active backtest fills & run-window overlay. |
+| **Main Chart** | Daily candlesticks across contract series (`weighted` OI-weighted continuous, `main` roll-calendar continuous, `main_adj` backward-adjusted roll-free main, or `m01`–`m12` month continuous), latest daily HUD, roll markers, up to 4 stacked sub-pane indicators, and active backtest fills & run-window overlay. |
 | **Indicators Picker** | Toggle discovered indicators, hot-reload `indicators/`, and edit tunable `space` parameters in place (persisted in browser `localStorage` under `ft.indicatorParams`). |
-| **Signals Tab** | Save strategy configurations in SQLite (`results/webpanel.db`) and compute last-bar signal snapshots (`core.alert.run_alert_snapshot`): holding side, pending action, entry/last reference price, stop, and take-profit per product. Toggle per-row inclusion in scheduled push. |
-| **Alert Notifications Modal** | Opened from the top-right bell button (centered floating dialog alongside Web Access and Keyboard Shortcuts). Configure global weekday reminder time(s), Telegram Bot (with optional reverse-proxy API base & proxy) or Generic JSON Webhook channels, trigger manual update & push, and inspect delivery history. |
-| **Backtest Tab** | Run discovered strategies over selected universe and date window; view metrics, equity curve, trade log, and breakdowns by symbol and exit reason. |
-| **History Tab** | Browse past runs stored in `results/webpanel.db`; click to overlay fills on the chart and restore form parameters, or delete runs. |
+| **Signals Tab** | Save capital-aware strategy monitors in SQLite (`results/webpanel.db`, including `cash` and optional replay `start`) and compute last-bar signal snapshots (`core.alert.run_alert_snapshot`): reference capital / simulated equity / margin strip, holding side, pending action, suggested lots (`delta_lots → target_lots`), estimated margin, roll reminders (next-open due & 5-day upcoming), entry/last reference price, stop, and take-profit per product. Toggle per-row inclusion in scheduled push. |
+| **Alert Notifications Modal** | Opened from the top-right bell button (centered floating dialog alongside Web Access and Keyboard Shortcuts). Configure global weekday reminder time(s), Telegram Bot (with optional reverse-proxy API base & proxy) or Generic JSON Webhook channels, trigger manual update & push (with capital sizing & roll reminder sections), and inspect delivery history. |
+| **Backtest Tab** | Run discovered strategies over selected universe (with one-click "Apply recommended" when a strategy declares `recommended_symbols`), date window, and collapsible Execution & Risk settings (`roll_mode`, `limit_lock_pct`, `min_volume`); view metrics (including limit-lock & liquidity flags), equity curve, trade log, and breakdowns by symbol and exit reason. |
+| **History Tab** | Browse past runs stored in `results/webpanel.db`; click to overlay fills on the chart and restore form parameters (including execution config), or delete runs. |
 
 ## Keyboard Shortcuts
 
@@ -54,13 +54,13 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | `/api/auth/{status,login,logout,password}` | `GET, POST, PUT` | Optional access password and `fv_session` cookie management |
 | `/api/meta/exchanges` | `GET` | Supported exchange codes and default roll rules |
 | `/api/products`, `/api/products/{code}` | `GET, POST, PUT, DELETE` | Product registry CRUD (`datafeed/products.json`) |
-| `/api/products/{code}/{bars,roll}` | `GET` | Daily OHLCV bars (`?series=weighted\|main\|m01..m12`) and roll calendar map |
+| `/api/products/{code}/{bars,roll}` | `GET` | Daily OHLCV bars (`?series=weighted\|main\|main_adj\|m01..m12`) and roll calendar map (`?roll_mode=calendar\|oi`) |
 | `/api/data/{coverage,update}` | `GET, POST` | On-disk CSV coverage and background data download jobs |
 | `/api/strategies`, `/api/strategies/{key}`, `/api/strategies/reload` | `GET, POST` | Strategy catalog, single-strategy metadata, parameter spaces, and module hot-reload |
 | `/api/indicators`, `/api/indicators/{key}`, `/api/indicators/reload` | `GET, POST` | Indicator catalog, single-indicator metadata, and module hot-reload |
-| `/api/products/{code}/indicators/{key}` | `GET` | Standalone indicator calculation (`?series=weighted\|main\|m01..m12&p=name=value`) |
-| `/api/backtest` | `POST` | Start background backtest job |
-| `/api/alerts/preview` | `POST` | Compute last-bar signal snapshot (optionally persisting onto a saved monitor) |
+| `/api/products/{code}/indicators/{key}` | `GET` | Standalone indicator calculation (`?series=weighted\|main\|main_adj\|m01..m12&p=name=value`) |
+| `/api/backtest` | `POST` | Start background backtest job (`roll_mode`, `limit_lock_pct`, `min_volume` persisted on run `config`) |
+| `/api/alerts/preview` | `POST` | Compute capital-aware last-bar signal snapshot (`cash`, optional `start`, roll notices; optionally persisting onto a saved monitor) |
 | `/api/alerts/monitors`, `/api/alerts/monitors/{id}` | `GET, POST, PUT, DELETE` | Persistent signal monitor configurations (plus `POST /import` for legacy browser entries) |
 | `/api/alerts/channels`, `/api/alerts/channels/providers`, `/api/alerts/channels/{id}` | `GET, POST, PUT, DELETE` | Pluggable third-party notification providers & channels (Telegram Bot, Generic Webhook; secrets masked on read) |
 | `/api/alerts/channels/{id}/test` | `POST` | Send a sample test message through a configured channel |

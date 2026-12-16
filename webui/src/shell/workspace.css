@@ -14,7 +14,7 @@
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: 1fr var(--sidebar-w, 292px);
+  grid-template-columns: minmax(0, 1fr) var(--sidebar-w, 292px);
   grid-template-rows: 1fr var(--drawer-h, 360px);
   background: var(--bg);
   transition: grid-template-columns var(--dur-2) var(--ease),
@@ -1069,6 +1069,7 @@ body.drawer-resizing .workspace {
   grid-column: 1;
   grid-row: 2;
   min-height: 0;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -1161,6 +1162,7 @@ body.drawer-resizing .bdrawer-handle::after {
 .bdrawer-body {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   overflow: auto;
   padding: var(--sp-3);
 }
@@ -1175,7 +1177,7 @@ body.drawer-resizing .bdrawer-handle::after {
 
 .panel-split {
   display: grid;
-  grid-template-columns: minmax(264px, 304px) 1fr;
+  grid-template-columns: minmax(264px, 304px) minmax(0, 1fr);
   height: 100%;
   min-height: 0;
 }
@@ -1462,7 +1464,7 @@ button.universe-chip:hover {
 
 @media (max-width: 900px) {
   .workspace {
-    grid-template-columns: 1fr 42px;
+    grid-template-columns: minmax(0, 1fr) 42px;
     grid-template-rows: 1fr min(var(--drawer-h, 360px), 55vh);
   }
 
@@ -1518,7 +1520,7 @@ button.universe-chip:hover {
   }
 
   .panel-split {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     height: auto;
     gap: var(--sp-3);
   }

@@ -42,6 +42,11 @@ class Position:
     # to, sized the margin of every symbol behind it in the loop off a stale
     # price. Carried forward unchanged on a dark bar.
     last_mark: float
+    # Intraday open tracking for Chinese futures close-today (平今) fee schedules:
+    # lots opened on ``today_bar`` that are closed on the same bar pay the
+    # product's ``close_today_rate`` / ``close_today_per_lot`` when declared.
+    today_bar: int = -1
+    today_opened: int = 0
 
 
 class Broker:
@@ -54,11 +59,36 @@ class Broker:
     # Fills
     # ------------------------------------------------------------------
 
-    def commission(self, symbol: str, lots: int, price: float) -> float:
+    def commission(
+        self,
+        symbol: str,
+        lots: int,
+        price: float,
+        *,
+        close_today_lots: int = 0,
+    ) -> float:
         costs = product_costs(symbol)
+        ct = max(0, min(int(lots), int(close_today_lots)))
+        regular = int(lots) - ct
         if costs['commission_mode'] == 'per_lot':
-            return lots * costs['commission_per_lot']
-        return lots * price * costs['multiplier'] * costs['commission_rate']
+            base = costs['commission_per_lot']
+            ct_fee = costs.get('close_today_per_lot')
+            ct_unit = base if ct_fee is None else ct_fee
+            return regular * base + ct * ct_unit
+        base_rate = costs['commission_rate']
+        ct_rate = costs.get('close_today_rate')
+        ct_r = base_rate if ct_rate is None else ct_rate
+        notional_per_lot = price * costs['multiplier']
+        return (regular * base_rate + ct * ct_r) * notional_per_lot
+
+    @staticmethod
+    def _close_today_lots(pos: Optional[Position], size: int, bar_index: Optional[int]) -> int:
+        if bar_index is None or pos is None or pos.size == 0 or (size > 0) == (pos.size > 0):
+            return 0
+        if pos.today_bar != bar_index or pos.today_opened <= 0:
+            return 0
+        closing = min(abs(pos.size), abs(size))
+        return min(closing, pos.today_opened)
 
     def fill(
         self,
@@ -74,14 +104,18 @@ class Broker:
         if not size:
             return None
         lots = abs(size)
-        comm = self.commission(symbol, lots, price)
+        key = (symbol, contract)
+        pos = self.positions.get(key)
+        ct_lots = self._close_today_lots(pos, size, bar_index)
+        comm = self.commission(symbol, lots, price, close_today_lots=ct_lots)
         self.cash -= comm
 
         realized = 0.0
-        key = (symbol, contract)
-        pos = self.positions.get(key)
         if pos is None or pos.size == 0:
-            self.positions[key] = Position(symbol, contract, size, price, price)
+            self.positions[key] = Position(
+                symbol, contract, size, price, price,
+                today_bar=bar_index, today_opened=lots,
+            )
         elif (size > 0) == (pos.size > 0):
             # Same-direction add: blend the cost basis (linear P&L makes a
             # weighted-average entry exact).
@@ -91,6 +125,11 @@ class Broker:
             ) / (qty_pos + qty_fill)
             pos.size += size
             pos.last_mark = price
+            if pos.today_bar == bar_index:
+                pos.today_opened += lots
+            else:
+                pos.today_bar = bar_index
+                pos.today_opened = lots
         else:
             # Reduce or flip: realize the closed portion into cash now.
             closing = min(abs(pos.size), abs(size))
@@ -103,10 +142,16 @@ class Broker:
             elif (new_size > 0) == (pos.size > 0):
                 pos.size = new_size   # partial reduce; cost basis unchanged
                 pos.last_mark = price
+                if pos.today_bar == bar_index:
+                    pos.today_opened = max(0, pos.today_opened - ct_lots)
+                else:
+                    pos.today_opened = 0
             else:
                 pos.size = new_size   # flipped; leftover opens fresh
                 pos.avg_entry = price
                 pos.last_mark = price
+                pos.today_bar = bar_index
+                pos.today_opened = abs(new_size)
 
         return Fill(
             bar_index=bar_index, date=date, symbol=symbol, contract=contract,
@@ -158,7 +203,15 @@ class Broker:
         costs = product_costs(symbol)
         return abs(size) * price * costs['multiplier'] * costs['margin_rate']
 
-    def can_afford(self, symbol: str, contract: str, size: int, price: float) -> bool:
+    def can_afford(
+        self,
+        symbol: str,
+        contract: str,
+        size: int,
+        price: float,
+        *,
+        bar_index: Optional[int] = None,
+    ) -> bool:
         """Whether filling ``size`` lots at ``price`` leaves the account solvent.
 
         Closing or reducing an existing position always passes so a hard
@@ -187,26 +240,35 @@ class Broker:
         after = margin_used - before + self.margin_for(symbol, after_size, price)
         mult = product_costs(symbol)['multiplier']
         gap_pnl = (price - pos.last_mark) * held * mult if pos is not None else 0.0
-        comm = self.commission(symbol, abs(size), price)
+        ct_lots = self._close_today_lots(pos, size, bar_index)
+        comm = self.commission(symbol, abs(size), price, close_today_lots=ct_lots)
         est_equity = equity + gap_pnl - comm
         return est_equity - after >= 0
 
     def force_liquidate(
-        self, bar_index: int, date: Date,
+        self,
+        bar_index: int,
+        date: Date,
         price_for: Optional[Callable[[str, int, float], float]] = None,
+        can_liquidate: Optional[Callable[[str, str, int], bool]] = None,
     ) -> List[Fill]:
-        """Flatten every position at its last mark (call right after
-        ``mark_to_market`` so ``last_mark`` reflects today's settle). One
-        liquidation event.
+        """Flatten every liquidatable position at its last mark (call right
+        after ``mark_to_market`` so ``last_mark`` reflects today's settle).
+        One liquidation event.
 
         ``price_for(symbol, size, mark)`` turns each mark into the fill price.
         A forced liquidation is a market order like any other, so the engine
         passes its slippage here; the broker knows nothing about ticks. Left
         out, the fill lands exactly on the mark.
+
+        ``can_liquidate(symbol, contract, size)``, when given, lets the engine
+        skip legs that are limit-locked in the exit direction.
         """
         fills = []
         for (symbol, contract), pos in list(self.positions.items()):
             size = -pos.size
+            if can_liquidate is not None and not can_liquidate(symbol, contract, size):
+                continue
             price = pos.last_mark if price_for is None else price_for(symbol, size, pos.last_mark)
             f = self.fill(
                 symbol, contract, size, price, bar_index, date,

@@ -27,7 +27,8 @@
     "multiplier": 5.0,
     "tick_size": 5.0,
     "margin_rate": 0.1,
-    "commission_per_lot": 4.3
+    "commission_per_lot": 4.3,
+    "close_today_per_lot": 0.0
   },
   "FG": {
     "exchange": "CZCE",
@@ -57,7 +58,8 @@
     "multiplier": 10.0,
     "tick_size": 1.0,
     "margin_rate": 0.09,
-    "commission_per_lot": 2.0
+    "commission_per_lot": 2.0,
+    "close_today_per_lot": 0.0
   },
   "TA": {
     "exchange": "CZCE",
@@ -72,7 +74,8 @@
     "multiplier": 5.0,
     "tick_size": 2.0,
     "margin_rate": 0.12,
-    "commission_per_lot": 3.0
+    "commission_per_lot": 3.0,
+    "close_today_per_lot": 0.0
   },
   "MA": {
     "exchange": "CZCE",
@@ -117,7 +120,8 @@
     "multiplier": 10.0,
     "tick_size": 1.0,
     "margin_rate": 0.10,
-    "commission_per_lot": 1.5
+    "commission_per_lot": 1.5,
+    "close_today_per_lot": 0.0
   },
   "SF": {
     "exchange": "CZCE",
@@ -132,7 +136,8 @@
     "multiplier": 5.0,
     "tick_size": 2.0,
     "margin_rate": 0.10,
-    "commission_per_lot": 2.0
+    "commission_per_lot": 2.0,
+    "close_today_per_lot": 0.0
   },
   "SM": {
     "exchange": "CZCE",
@@ -147,7 +152,8 @@
     "multiplier": 5.0,
     "tick_size": 2.0,
     "margin_rate": 0.10,
-    "commission_per_lot": 2.0
+    "commission_per_lot": 2.0,
+    "close_today_per_lot": 0.0
   },
   "UR": {
     "exchange": "CZCE",
@@ -186,7 +192,8 @@
     "multiplier": 5.0,
     "tick_size": 2.0,
     "margin_rate": 0.10,
-    "commission_per_lot": 2.0
+    "commission_per_lot": 2.0,
+    "close_today_per_lot": 0.0
   },
   "SH": {
     "exchange": "CZCE",
@@ -201,7 +208,8 @@
     "multiplier": 30.0,
     "tick_size": 1.0,
     "margin_rate": 0.11,
-    "commission_rate": 1e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 0.0
   },
   "PX": {
     "exchange": "CZCE",
@@ -216,7 +224,8 @@
     "multiplier": 5.0,
     "tick_size": 2.0,
     "margin_rate": 0.13,
-    "commission_rate": 1e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 0.0
   },
   "PR": {
     "exchange": "CZCE",
@@ -240,7 +249,8 @@
     "multiplier": 15.0,
     "tick_size": 2.0,
     "margin_rate": 0.10,
-    "commission_rate": 5e-05
+    "commission_rate": 5e-05,
+    "close_today_rate": 0.0
   },
   "PL": {
     "exchange": "CZCE",
@@ -264,7 +274,8 @@
     "multiplier": 20.0,
     "tick_size": 1.0,
     "margin_rate": 0.10,
-    "commission_per_lot": 3.0
+    "commission_per_lot": 3.0,
+    "close_today_per_lot": 0.0
   },
   "AP": {
     "exchange": "CZCE",
@@ -279,7 +290,8 @@
     "multiplier": 10.0,
     "tick_size": 1.0,
     "margin_rate": 0.12,
-    "commission_per_lot": 5.0
+    "commission_per_lot": 5.0,
+    "close_today_per_lot": 10.0
   },
   "CJ": {
     "exchange": "CZCE",
@@ -345,7 +357,8 @@
     "multiplier": 1000.0,
     "tick_size": 0.02,
     "margin_rate": 0.19,
-    "commission_per_lot": 10.0
+    "commission_per_lot": 10.0,
+    "close_today_per_lot": 0.0
   },
   "CU": {
     "exchange": "SHFE",
@@ -369,7 +382,8 @@
     "multiplier": 5.0,
     "tick_size": 10.0,
     "margin_rate": 0.14,
-    "commission_rate": 5e-05
+    "commission_rate": 5e-05,
+    "close_today_rate": 1e-04
   },
   "AL": {
     "exchange": "SHFE",
@@ -417,7 +431,8 @@
     "multiplier": 5.0,
     "tick_size": 5.0,
     "margin_rate": 0.15,
-    "commission_per_lot": 3.0
+    "commission_per_lot": 3.0,
+    "close_today_per_lot": 0.0
   },
   "RB": {
     "exchange": "SHFE",
@@ -462,7 +477,8 @@
     "multiplier": 10.0,
     "tick_size": 5.0,
     "margin_rate": 0.12,
-    "commission_per_lot": 3.0
+    "commission_per_lot": 3.0,
+    "close_today_per_lot": 0.0
   },
   "BU": {
     "exchange": "SHFE",
@@ -478,7 +494,8 @@
     "multiplier": 10.0,
     "tick_size": 1.0,
     "margin_rate": 0.18,
-    "commission_rate": 5e-05
+    "commission_rate": 5e-05,
+    "close_today_rate": 0.0
   },
   "PB": {
     "exchange": "SHFE",
@@ -502,7 +519,8 @@
     "multiplier": 5.0,
     "tick_size": 5.0,
     "margin_rate": 0.15,
-    "commission_rate": 4e-05
+    "commission_rate": 4e-05,
+    "close_today_rate": 0.0
   },
   "NI": {
     "exchange": "SHFE",
@@ -589,7 +607,8 @@
     "multiplier": 5.0,
     "tick_size": 5.0,
     "margin_rate": 0.14,
-    "commission_per_lot": 2.0
+    "commission_per_lot": 2.0,
+    "close_today_per_lot": 0.0
   },
   "FU": {
     "exchange": "SHFE",
@@ -604,7 +623,8 @@
     "multiplier": 10.0,
     "tick_size": 1.0,
     "margin_rate": 0.24,
-    "commission_rate": 5e-05
+    "commission_rate": 5e-05,
+    "close_today_rate": 0.0
   },
   "BR": {
     "exchange": "SHFE",
@@ -643,7 +663,8 @@
     "multiplier": 10.0,
     "tick_size": 2.0,
     "margin_rate": 0.13,
-    "commission_rate": 2e-05
+    "commission_rate": 2e-05,
+    "close_today_rate": 0.0
   },
   "SC": {
     "exchange": "SHFE",
@@ -667,7 +688,8 @@
     "multiplier": 1000.0,
     "tick_size": 0.1,
     "margin_rate": 0.24,
-    "commission_per_lot": 20.0
+    "commission_per_lot": 20.0,
+    "close_today_per_lot": 0.0
   },
   "NR": {
     "exchange": "SHFE",
@@ -691,7 +713,8 @@
     "multiplier": 10.0,
     "tick_size": 5.0,
     "margin_rate": 0.13,
-    "commission_rate": 2e-05
+    "commission_rate": 2e-05,
+    "close_today_rate": 0.0
   },
   "LU": {
     "exchange": "SHFE",
@@ -732,7 +755,8 @@
     "multiplier": 50.0,
     "tick_size": 0.5,
     "margin_rate": 0.21,
-    "commission_rate": 6e-04
+    "commission_rate": 6e-04,
+    "close_today_rate": 1.2e-03
   },
   "C": {
     "exchange": "DCE",
@@ -780,7 +804,8 @@
     "multiplier": 16.0,
     "tick_size": 5.0,
     "margin_rate": 0.11,
-    "commission_rate": 2e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 2e-04
   },
   "V": {
     "exchange": "DCE",
@@ -963,7 +988,8 @@
     "multiplier": 100.0,
     "tick_size": 0.5,
     "margin_rate": 0.17,
-    "commission_rate": 1.4e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 1.4e-04
   },
   "L": {
     "exchange": "DCE",
@@ -1089,7 +1115,8 @@
     "multiplier": 5.0,
     "tick_size": 5.0,
     "margin_rate": 0.13,
-    "commission_rate": 1e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 0.0
   },
   "LC": {
     "exchange": "GFEX",
@@ -1128,7 +1155,8 @@
     "multiplier": 3.0,
     "tick_size": 5.0,
     "margin_rate": 0.16,
-    "commission_rate": 1e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 2.5e-04
   },
   "LI": {
     "exchange": "GFEX",
@@ -1152,6 +1180,7 @@
     "multiplier": 1.0,
     "tick_size": 20.0,
     "margin_rate": 0.14,
-    "commission_rate": 1e-04
+    "commission_rate": 1e-04,
+    "close_today_rate": 0.0
   }
 }

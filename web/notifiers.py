@@ -387,6 +387,80 @@ def _report_title(report: dict, language: str) -> str:
     return f'FuturesView Alert | {stamp}'.rstrip(' |')
 
 
+def _format_money(value: Any) -> str:
+    if value is None:
+        return '—'
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return '—'
+    return f'{num:,.0f}' if abs(num - round(num)) < 1e-6 else f'{num:,.2f}'
+
+
+def _format_signed_lots(delta: Any, language: str) -> str:
+    try:
+        n = int(delta)
+    except (TypeError, ValueError):
+        return ''
+    sign = '+' if n > 0 else ''
+    return f'{sign}{n} 手' if language == 'zh' else f'{sign}{n} lot(s)'
+
+
+def _format_target_lots(target: Any, language: str) -> str:
+    try:
+        n = int(target)
+    except (TypeError, ValueError):
+        return ''
+    if n == 0:
+        return '目标空仓' if language == 'zh' else 'target flat'
+    side_zh = '多' if n > 0 else '空'
+    side_en = 'long' if n > 0 else 'short'
+    return f'目标{side_zh} {abs(n)} 手' if language == 'zh' else f'target {side_en} {abs(n)}'
+
+
+def _format_sizing_line(row: dict, *, actionable: bool, language: str) -> Optional[str]:
+    zh = language == 'zh'
+    parts: List[str] = []
+    if actionable and row.get('delta_lots') is not None:
+        delta_s = _format_signed_lots(row.get('delta_lots'), language)
+        target_s = _format_target_lots(row.get('target_lots'), language) if row.get('target_lots') is not None else ''
+        if zh:
+            parts.append(f'建议：{delta_s}（{target_s}）' if target_s else f'建议：{delta_s}')
+        else:
+            parts.append(f'Order: {delta_s} ({target_s})' if target_s else f'Order: {delta_s}')
+    elif not actionable and row.get('held_lots') is not None:
+        lots = int(row['held_lots'])
+        holding = _holding_label(str(row.get('holding') or 'flat'), language)
+        parts.append(f'持仓：{holding} {lots} 手' if zh else f'Size: {holding} {lots}')
+    if row.get('est_margin') is not None and (actionable or row.get('held_lots')):
+        m_str = _format_money(row['est_margin'])
+        parts.append(f'预计保证金：{m_str}' if zh else f'Est. margin: {m_str}')
+    if not parts:
+        return None
+    return ' ｜ '.join(parts) if zh else ' | '.join(parts)
+
+
+def _format_roll_line(row: dict, language: str) -> Optional[str]:
+    roll = row.get('roll')
+    if not isinstance(roll, dict):
+        return None
+    status = roll.get('status')
+    src = str(roll.get('from_contract') or row.get('contract') or '')
+    dst = str(roll.get('to_contract') or '')
+    rdate = str(roll.get('roll_date') or '')
+    days = roll.get('days_left')
+    zh = language == 'zh'
+    if status == 'due':
+        if zh:
+            return f'明日换月 {src} → {dst}（换月日 {rdate}）' if rdate else f'明日换月 {src} → {dst}'
+        return f'Roll next open {src} → {dst} (roll date {rdate})' if rdate else f'Roll next open {src} → {dst}'
+    if status == 'upcoming':
+        if zh:
+            return f'{days} 天后换月 {src} → {dst}（{rdate}）'
+        return f'Roll in {days}d {src} → {dst} ({rdate})'
+    return None
+
+
 def _symbol_tag(row: dict, language: str) -> str:
     sym = str(row.get('symbol') or '')
     contract = str(row.get('contract') or '')
@@ -456,6 +530,23 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
             else:
                 lines.append(esc(f'数据截至：{asof}' if zh else f'Data as of: {asof}'))
 
+        if mon.get('ref_cash') is not None:
+            cap_parts = []
+            if zh:
+                cap_parts.append(f'参考资金：{_format_money(mon.get("ref_cash"))}')
+                if mon.get('equity') is not None:
+                    cap_parts.append(f'模拟权益：{_format_money(mon.get("equity"))}')
+                if mon.get('margin_used') is not None:
+                    cap_parts.append(f'保证金：{_format_money(mon.get("margin_used"))}')
+                lines.append(esc(' ｜ '.join(cap_parts)))
+            else:
+                cap_parts.append(f'Ref cash: {_format_money(mon.get("ref_cash"))}')
+                if mon.get('equity') is not None:
+                    cap_parts.append(f'Equity: {_format_money(mon.get("equity"))}')
+                if mon.get('margin_used') is not None:
+                    cap_parts.append(f'Margin: {_format_money(mon.get("margin_used"))}')
+                lines.append(esc(' | '.join(cap_parts)))
+
         if mon.get('blown_up'):
             lines.append(
                 '⚠️ 回放中账户已爆仓，以下为停止当时的状态'
@@ -464,6 +555,11 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
 
         rows = mon.get('symbols') or []
         actionable = [r for r in rows if r.get('operation') in ACTIONABLE_OPS]
+        rolls = [
+            r for r in rows
+            if isinstance(r.get('roll'), dict) and r['roll'].get('status') in ('due', 'upcoming')
+        ]
+        rolls.sort(key=lambda r: (0 if r['roll'].get('status') == 'due' else 1, str(r.get('symbol') or '')))
         holdings = [
             r for r in rows
             if r.get('operation') not in ACTIONABLE_OPS and r.get('holding') in ('long', 'short')
@@ -482,6 +578,10 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
                 op_text = _operation_label(str(r.get('operation') or ''), holding, language)
                 tag = _symbol_tag(r, language)
                 lines.append(f'• {bold(tag)}：{bold(op_text)}' if zh else f'• {bold(tag)}: {bold(op_text)}')
+
+                sizing_line = _format_sizing_line(r, actionable=True, language=language)
+                if sizing_line:
+                    lines.append(f'  {esc(sizing_line)}')
 
                 meta_parts = []
                 if zh:
@@ -505,6 +605,19 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
                 else:
                     lines.append(f'  {esc(f"Stop: {stop_s} | TP: {tp_s}")}')
 
+        if rolls:
+            lines.append('')
+            sec = f'🔄 换月提醒（{len(rolls)}）' if zh else f'🔄 Roll Reminders ({len(rolls)})'
+            lines.append(bold(sec))
+            for r in rolls:
+                roll_text = _format_roll_line(r, language)
+                if not roll_text:
+                    continue
+                sym = str(r.get('symbol') or '')
+                name_zh = str(r.get('name_zh') or '')
+                head = f'{sym}({name_zh})' if zh and name_zh else sym
+                lines.append(f'• {bold(head)}：{esc(roll_text)}' if zh else f'• {bold(head)}: {esc(roll_text)}')
+
         if holdings:
             lines.append('')
             sec = f'📦 当前持仓（{len(holdings)}）' if zh else f'📦 Open Holdings ({len(holdings)})'
@@ -514,6 +627,10 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
                 op_text = _operation_label(str(r.get('operation') or 'hold'), holding, language)
                 tag = _symbol_tag(r, language)
                 lines.append(f'• {bold(tag)}：{esc(op_text)}' if zh else f'• {bold(tag)}: {esc(op_text)}')
+
+                sizing_line = _format_sizing_line(r, actionable=False, language=language)
+                if sizing_line:
+                    lines.append(f'  {esc(sizing_line)}')
 
                 meta_parts = []
                 if zh:
@@ -679,6 +796,9 @@ class NotificationProvider(abc.ABC):
                     'name': '连接测试' if language == 'zh' else 'Connection Test',
                     'strategy': 'double_ma',
                     'params': {'fast': 10, 'slow': 30},
+                    'ref_cash': 100000.0,
+                    'equity': 104250.0,
+                    'margin_used': 10565.0,
                     'asof': now_iso[:10],
                     'blown_up': False,
                     'error': None,
@@ -688,22 +808,38 @@ class NotificationProvider(abc.ABC):
                             'name_zh': '纯碱',
                             'contract': 'SA509',
                             'holding': 'long',
+                            'held_lots': 1,
+                            'delta_lots': 0,
+                            'target_lots': 1,
+                            'est_margin': 3443.0,
                             'operation': 'hold',
                             'entry_price': 1520.0,
                             'last_price': 1565.0,
                             'stop': {'price': 1490.0, 'distance': None},
                             'take_profit': {'price': 1640.0, 'distance': None},
+                            'roll': {
+                                'status': 'upcoming',
+                                'from_contract': 'SA509',
+                                'to_contract': 'SA601',
+                                'roll_date': '2025-08-01',
+                                'days_left': 3,
+                            },
                         },
                         {
                             'symbol': 'CF',
                             'name_zh': '棉花',
                             'contract': 'CF605',
                             'holding': 'flat',
+                            'held_lots': 0,
+                            'delta_lots': 1,
+                            'target_lots': 1,
+                            'est_margin': 7125.0,
                             'operation': 'open_long',
                             'entry_price': None,
                             'last_price': 14250.0,
                             'stop': {'price': None, 'distance': 120.0},
                             'take_profit': {'price': None, 'distance': None},
+                            'roll': None,
                         },
                     ],
                 },

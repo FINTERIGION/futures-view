@@ -44,6 +44,29 @@ def test_backtest_accepts_a_zero_slippage_and_a_positive_cash():
     args = main._parse_args(['backtest', '--cash', '100000', '--slippage', '0'])
     assert args.cash == 100_000
     assert args.slippage == 0.0
+    assert args.roll_mode == 'calendar'
+    assert args.limit_lock == 0.0
+    assert args.min_volume == 0.0
+
+
+def test_backtest_parses_and_validates_execution_realism_flags():
+    args = main._parse_args([
+        'backtest', '--roll-mode', 'oi', '--limit-lock', '0.035', '--min-volume', '500',
+    ])
+    assert args.roll_mode == 'oi'
+    assert args.limit_lock == pytest.approx(0.035)
+    assert args.min_volume == pytest.approx(500.0)
+
+    for bad_argv in (
+        ['backtest', '--roll-mode', 'unknown'],
+        ['backtest', '--limit-lock', '-0.01'],
+        ['backtest', '--limit-lock', '1.0'],
+        ['backtest', '--limit-lock', 'nan'],
+        ['backtest', '--min-volume', '-5'],
+        ['backtest', '--min-volume', 'inf'],
+    ):
+        with pytest.raises(SystemExit):
+            main._parse_args(bad_argv)
 
 
 def test_broken_strategy_does_not_crash_cli_arg_parsing(tmp_path, monkeypatch):

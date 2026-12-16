@@ -15,7 +15,7 @@ from datetime import datetime, time as dt_time, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.alert import run_alert_snapshot
+from core.alert import DEFAULT_ALERT_CASH, run_alert_snapshot
 from core.params import validated_overrides
 from datafeed.data_update import DataUpdate
 from datafeed.products import get_product, normalize_symbol, require_products
@@ -351,8 +351,10 @@ def run_alert_dispatch(
                 symbols = require_products(mon['symbols'])
                 strategy_cls = load_registered_strategy(mon['strategy'])
                 params = validated_overrides(strategy_cls, mon.get('params') or {})
-                market = market_cache.get(symbols, ALERT_REPLAY_START, run_date)
-                snapshot = run_alert_snapshot(market, strategy_cls, params)
+                mon_cash = float(mon.get('cash') if mon.get('cash') is not None else DEFAULT_ALERT_CASH)
+                mon_start = (mon.get('start') or '').strip() or ALERT_REPLAY_START
+                market = market_cache.get(symbols, mon_start, run_date)
+                snapshot = run_alert_snapshot(market, strategy_cls, params, cash=mon_cash)
                 store.record_alert_monitor_result(mon['id'], snapshot=snapshot)
                 enriched_rows = [
                     {**row, 'name_zh': _product_name_zh(row['symbol'])}
@@ -363,6 +365,12 @@ def run_alert_dispatch(
                     'name': mon.get('name') or '',
                     'strategy': mon['strategy'],
                     'params': params,
+                    'cash': mon_cash,
+                    'start': mon.get('start') or None,
+                    'ref_cash': snapshot.get('ref_cash'),
+                    'equity': snapshot.get('equity'),
+                    'margin_used': snapshot.get('margin_used'),
+                    'available': snapshot.get('available'),
                     'asof': snapshot.get('asof'),
                     'blown_up': bool(snapshot.get('blown_up')),
                     'error': None,

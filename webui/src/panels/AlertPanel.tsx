@@ -42,6 +42,23 @@ interface ComposerState {
 
 const LEGACY_STORAGE_KEY = 'ft.alertEntries'
 const LEGACY_MIGRATED_KEY = 'ft.alertEntriesMigrated'
+const DEFAULT_ALERT_CASH = 100_000
+
+function formatMoney(n: number | null | undefined): string {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—'
+  return Math.round(n).toLocaleString()
+}
+
+function formatLotsCell(row: AlertSymbolRow): string {
+  const delta = row.delta_lots
+  const target = row.target_lots
+  if (typeof delta === 'number' && delta !== 0) {
+    const sign = delta > 0 ? '+' : ''
+    return typeof target === 'number' ? `${sign}${delta} → ${target}` : `${sign}${delta}`
+  }
+  if (typeof target === 'number' && target !== 0) return String(target)
+  return '—'
+}
 
 function asSymbolList(value: unknown): string[] {
   if (!Array.isArray(value)) return []
@@ -141,14 +158,21 @@ function operationCounts(snapshot: AlertSnapshot | undefined): Array<[AlertOpera
   return [...counts.entries()]
 }
 
+function rollCount(snapshot: AlertSnapshot | undefined): number {
+  if (!snapshot) return 0
+  return snapshot.symbols.filter((r) => r.roll && (r.roll.status === 'due' || r.roll.status === 'upcoming')).length
+}
+
 function UniverseStrip({
   value,
   liveUniverse,
+  recommended,
   onChange,
   onManage,
 }: {
   value: string[]
   liveUniverse: string[]
+  recommended?: string[]
   onChange: (symbols: string[]) => void
   onManage: () => void
 }) {
@@ -158,6 +182,11 @@ function UniverseStrip({
       <div className="field-label-row">
         <label>{`${t('common.symbols')} (${value.length})`}</label>
         <div className="toolbar">
+          {recommended && recommended.length > 0 && (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={() => onChange([...recommended])}>
+              {t('backtest.applyRecommended', { count: recommended.length })}
+            </button>
+          )}
           <button type="button" className="btn btn-sm btn-ghost" onClick={() => onChange([...liveUniverse])}>
             {t('alerts.useLiveUniverse')}
           </button>
@@ -219,6 +248,8 @@ export function AlertPanel() {
   const [composeInitialParams, setComposeInitialParams] = useState<Record<string, unknown>>({})
   const [draftStrategy, setDraftStrategy] = useState('')
   const [draftUniverse, setDraftUniverse] = useState<string[]>([])
+  const [draftCash, setDraftCash] = useState<number>(DEFAULT_ALERT_CASH)
+  const [draftStart, setDraftStart] = useState<string>('')
   const [paramDraft, setParamDraft] = useState<Record<string, string>>({})
   const [seededKey, setSeededKey] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -303,6 +334,8 @@ export function AlertPanel() {
           strategy: entry.strategy,
           symbols,
           params: entry.params,
+          cash: entry.cash ?? DEFAULT_ALERT_CASH,
+          ...(entry.start ? { start: entry.start } : {}),
           monitor_id: entry.id,
         })
         alertPreviewStore.inflight = { cacheKey, entryId: entry.id, jobId: job_id, batch }
@@ -386,6 +419,8 @@ export function AlertPanel() {
       strategy: string
       symbols: string[]
       params: Record<string, unknown>
+      cash: number
+      start: string | null
       notify_enabled: boolean
     }) => {
       const body = {
@@ -393,6 +428,8 @@ export function AlertPanel() {
         strategy: input.strategy,
         symbols: input.symbols,
         params: input.params,
+        cash: input.cash,
+        start: input.start,
         notify_enabled: input.notify_enabled,
       }
       return input.editId
@@ -427,6 +464,8 @@ export function AlertPanel() {
         strategy: entry.strategy,
         symbols: entry.symbols,
         params: entry.params,
+        cash: entry.cash ?? DEFAULT_ALERT_CASH,
+        start: entry.start ?? null,
         notify_enabled: !entry.notify_enabled,
       }),
     onSuccess: (updated) => {
@@ -478,11 +517,13 @@ export function AlertPanel() {
     ? effectiveParams(composeStrategy, draft)
     : { ok: true as const, params: {} as Record<string, unknown>, errors: {} as ParamFieldErrors }
   const strategyBroken = Boolean(composeStrategy?.errors.length)
+  const draftCashValid = typeof draftCash === 'number' && Number.isFinite(draftCash) && draftCash > 0
   const canSave =
     Boolean(composer && strategyKey) &&
     !strategyBroken &&
     parsedParams.ok &&
     draftUniverse.length > 0 &&
+    draftCashValid &&
     !saveMutation.isPending
 
   const openCompose = (mode: ComposerState['mode'], entry?: AlertMonitor) => {
@@ -493,6 +534,8 @@ export function AlertPanel() {
     setComposeInitialParams(entry?.params ?? {})
     setParamDraft(entry && info ? seedParamDraft(info, entry.params) : {})
     setDraftUniverse(mode === 'new' ? [...universe] : entry ? [...previewSymbols(entry, universe)] : [...universe])
+    setDraftCash(entry?.cash ?? DEFAULT_ALERT_CASH)
+    setDraftStart(entry?.start ?? '')
     setSeededKey(null)
     setSaveError(null)
   }
@@ -501,7 +544,7 @@ export function AlertPanel() {
   useEffect(() => {
     if (!alertPrefill || alertPrefill.seq === handledPrefillSeqRef.current) return
     handledPrefillSeqRef.current = alertPrefill.seq
-    const { strategy, symbols, params } = alertPrefill.value
+    const { strategy, symbols, params, cash: preCash, start: preStart } = alertPrefill.value
     const info = strategies?.find((s) => s.key === strategy)
     setComposer({ mode: 'new', initialStrategy: strategy })
     setComposeSeq((n) => n + 1)
@@ -509,6 +552,8 @@ export function AlertPanel() {
     setComposeInitialParams(params)
     setParamDraft(info ? seedParamDraft(info, params) : {})
     setDraftUniverse([...symbols])
+    setDraftCash(preCash ?? DEFAULT_ALERT_CASH)
+    setDraftStart(preStart ?? '')
     setSeededKey(null)
     setSaveError(null)
   }, [alertPrefill, strategies])
@@ -522,6 +567,8 @@ export function AlertPanel() {
       strategy: strategyKey,
       symbols: [...draftUniverse],
       params: parsedParams.params,
+      cash: draftCash,
+      start: draftStart.trim() || null,
       notify_enabled: previous?.notify_enabled ?? true,
     })
   }
@@ -597,8 +644,9 @@ export function AlertPanel() {
   const signalSummary = (entry: AlertMonitor) => {
     const snap = cachedPreview(entry, previewSymbols(entry, universe))
     const counts = operationCounts(snap)
+    const rolls = rollCount(snap)
     if (!snap) return <span className="alert-summary-empty">—</span>
-    if (counts.length === 0) return <span className="alert-no-action">{t('alerts.noPendingActions')}</span>
+    if (counts.length === 0 && rolls === 0) return <span className="alert-no-action">{t('alerts.noPendingActions')}</span>
     return (
       <div className="alert-signal-summary">
         {counts.map(([operation, count]) => (
@@ -606,6 +654,9 @@ export function AlertPanel() {
             {t(`alerts.operations.${operation}`)} {count}
           </span>
         ))}
+        {rolls > 0 && (
+          <span className="alert-signal op-roll">{t('alerts.rollSummaryCount', { count: rolls })}</span>
+        )}
       </div>
     )
   }
@@ -694,7 +745,12 @@ export function AlertPanel() {
 
   const entryColumns: Column<AlertMonitor>[] = [
     { key: 'strategy', header: t('common.strategy'), render: (r) => <strong className="alert-strategy">{r.strategy}</strong> },
-    { key: 'symbols', header: t('common.symbols'), render: (r) => (r.symbols.length > 0 ? r.symbols.join(', ') : '—') },
+    {
+      key: 'symbols',
+      header: t('common.symbols'),
+      wrap: true,
+      render: (r) => (r.symbols.length > 0 ? r.symbols.join(', ') : '—'),
+    },
     { key: 'signals', header: t('alerts.latestSignals'), render: signalSummary },
     { key: 'asof', header: t('alerts.asofColumn'), render: (r) => cachedPreview(r, previewSymbols(r, universe))?.asof ?? '—' },
     { key: 'status', header: t('common.status'), render: statusBadge },
@@ -703,7 +759,25 @@ export function AlertPanel() {
 
   const symbolColumns: Column<AlertSymbolRow>[] = [
     { key: 'symbol', header: t('common.symbols'), render: (r) => r.symbol },
-    { key: 'contract', header: t('alerts.contract'), render: (r) => r.contract || '—' },
+    {
+      key: 'contract',
+      header: t('alerts.contract'),
+      render: (r) => (
+        <span className="alert-contract-cell">
+          <span>{r.contract || '—'}</span>
+          {r.roll && (
+            <span
+              className={`alert-roll-badge is-${r.roll.status}`}
+              title={`${r.roll.from_contract} → ${r.roll.to_contract} (${r.roll.roll_date})`}
+            >
+              {r.roll.status === 'due'
+                ? t('alerts.rollDue', { to: r.roll.to_contract })
+                : t('alerts.rollUpcoming', { days: r.roll.days_left, to: r.roll.to_contract })}
+            </span>
+          )}
+        </span>
+      ),
+    },
     {
       key: 'holding',
       header: t('alerts.holding'),
@@ -720,6 +794,13 @@ export function AlertPanel() {
           {t(`alerts.operations.${r.operation}`)}
         </span>
       ),
+    },
+    { key: 'lots', header: t('alerts.suggestedLots'), numeric: true, render: formatLotsCell },
+    {
+      key: 'est_margin',
+      header: t('alerts.estMargin'),
+      numeric: true,
+      render: (r) => (r.est_margin != null && r.est_margin > 0 ? formatMoney(r.est_margin) : '—'),
     },
     { key: 'price_ref', header: t('alerts.priceRef'), numeric: true, render: formatPriceRef },
     {
@@ -767,6 +848,8 @@ export function AlertPanel() {
               prefillBacktest({
                 strategy: entry.strategy,
                 symbols: previewSymbols(entry, universe),
+                cash: entry.cash ?? DEFAULT_ALERT_CASH,
+                ...(entry.start ? { start: entry.start } : {}),
                 params: entry.params,
               })
             }
@@ -784,6 +867,32 @@ export function AlertPanel() {
             {snap ? t('alerts.refresh') : t('alerts.computeNow')}
           </button>
         </div>
+        {snap && snap.ref_cash != null && (
+          <div className="alert-capital-strip">
+            <span>
+              {t('alerts.refCash')}
+              <strong className="num">{formatMoney(snap.ref_cash)}</strong>
+            </span>
+            {snap.equity != null && (
+              <span>
+                {t('alerts.simEquity')}
+                <strong className="num">{formatMoney(snap.equity)}</strong>
+              </span>
+            )}
+            {snap.margin_used != null && (
+              <span>
+                {t('alerts.marginUsed')}
+                <strong className="num">{formatMoney(snap.margin_used)}</strong>
+              </span>
+            )}
+            {snap.available != null && (
+              <span>
+                {t('alerts.availableCash')}
+                <strong className="num">{formatMoney(snap.available)}</strong>
+              </span>
+            )}
+          </div>
+        )}
         {running && (
           <JobProgress state={job.state!} logs={job.logs} onCancel={job.cancel} streaming={job.streaming} lost={job.lost} />
         )}
@@ -811,7 +920,10 @@ export function AlertPanel() {
   }
 
   const visibleEntries = pendingOnly
-    ? entries.filter((entry) => operationCounts(cachedPreview(entry, previewSymbols(entry, universe))).length > 0)
+    ? entries.filter((entry) => {
+        const snap = cachedPreview(entry, previewSymbols(entry, universe))
+        return operationCounts(snap).length > 0 || rollCount(snap) > 0
+      })
     : entries
   const batchRunning = batchTotal > 0 && (pendingIds.length > 0 || Boolean(alertPreviewStore.inflight?.batch))
   const batchDone = Math.max(0, batchTotal - pendingIds.length - (alertPreviewStore.inflight?.batch ? 1 : 0))
@@ -886,9 +998,34 @@ export function AlertPanel() {
               <UniverseStrip
                 value={draftUniverse}
                 liveUniverse={universe}
+                recommended={composeStrategy?.recommended_symbols}
                 onChange={setDraftUniverse}
                 onManage={() => setSidebarOpen(true)}
               />
+              <div className="form-grid" style={{ marginTop: 10 }}>
+                <div className="field">
+                  <label htmlFor="alert-composer-cash">{t('alerts.refCash')}</label>
+                  <input
+                    id="alert-composer-cash"
+                    type="number"
+                    min="1"
+                    className={draftCashValid ? undefined : 'invalid'}
+                    value={typeof draftCash === 'number' && Number.isFinite(draftCash) ? draftCash : ''}
+                    onChange={(e) => setDraftCash(e.target.value === '' ? Number.NaN : Number(e.target.value))}
+                  />
+                  {!draftCashValid && <div className="field-error">{t('common.cashNotPositive')}</div>}
+                </div>
+                <div className="field">
+                  <label htmlFor="alert-composer-start">{t('alerts.replayStart')}</label>
+                  <input
+                    id="alert-composer-start"
+                    type="date"
+                    value={draftStart}
+                    onChange={(e) => setDraftStart(e.target.value)}
+                  />
+                  <p className="field-hint">{t('alerts.replayStartHint')}</p>
+                </div>
+              </div>
             </div>
           </div>
           {saveError && <p className="field-error">{saveError}</p>}

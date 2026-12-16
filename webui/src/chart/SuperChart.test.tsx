@@ -397,6 +397,12 @@ describe('contract series switcher, indicator search, and direct download', () =
       expect(indicatorsApi.values).toHaveBeenCalledWith('SA', 'rsi', {}, undefined, undefined, 'main'),
     )
 
+    await user.click(screen.getByRole('button', { name: 'Adjusted' }))
+    await waitFor(() => expect(productsApi.bars).toHaveBeenCalledWith('SA', undefined, undefined, 'main_adj'))
+    await waitFor(() =>
+      expect(indicatorsApi.values).toHaveBeenCalledWith('SA', 'rsi', {}, undefined, undefined, 'main_adj'),
+    )
+
     await user.click(screen.getByRole('button', { name: '01' }))
     await waitFor(() => expect(productsApi.bars).toHaveBeenCalledWith('SA', undefined, undefined, 'm01'))
     await waitFor(() =>

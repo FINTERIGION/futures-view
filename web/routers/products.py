@@ -160,7 +160,12 @@ def product_bars(
 
 
 @router.get('/products/{code}/roll')
-def product_roll(code: str, start: str = None, end: str = None):
+def product_roll(
+    code: str,
+    start: str = None,
+    end: str = None,
+    roll_mode: str = Query('calendar'),
+):
     code = normalize_symbol(code)
     try:
         get_product(code)
@@ -168,7 +173,7 @@ def product_roll(code: str, start: str = None, end: str = None):
         raise HTTPException(status_code=404, detail=f'Unknown product {code!r}') from None
     try:
         dm = DataManager(symbols=[code])
-        bundle = dm.get_universe_bundle(start_date=start, end_date=end)
+        bundle = dm.get_universe_bundle(start_date=start, end_date=end, roll_mode=roll_mode)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ValueError as e:

@@ -174,4 +174,33 @@ describe('rate display', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
   })
+
+  it('round-trips optional close-today fee (blank as null, 0 as free, scaled in rate mode)', async () => {
+    const user = userEvent.setup()
+    vi.mocked(productsApi.update).mockClear()
+    vi.mocked(productsApi.get).mockResolvedValue({
+      ...product(0.125, 0.0001),
+      costs: {
+        multiplier: 20,
+        margin_rate: 0.125,
+        commission_mode: 'rate',
+        commission_rate: 0.0001,
+        commission_per_lot: null,
+        close_today_rate: 0.0,
+        close_today_per_lot: null,
+      },
+    } as never)
+    renderDrawer()
+
+    const ctInput = await screen.findByLabelText('Close-today fee (optional)')
+    await waitFor(() => expect(ctInput).toHaveValue(0))
+    await user.clear(ctInput)
+    await user.type(ctInput, '2.5')
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(productsApi.update).toHaveBeenCalled())
+    const [, body] = vi.mocked(productsApi.update).mock.calls[0]
+    expect(body.close_today_rate).toBeCloseTo(0.00025, 10)
+    expect(body.close_today_per_lot).toBeNull()
+  })
 })

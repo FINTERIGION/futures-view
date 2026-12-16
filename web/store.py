@@ -29,6 +29,7 @@ import time
 import uuid
 from typing import Iterable, List, Optional
 
+from core.alert import DEFAULT_ALERT_CASH
 from web.config import ALERT_DELIVERY_RETENTION, DB_PATH, RUN_RETENTION, WEB_RESULTS_DIR
 from web.serialize import jsonable
 
@@ -48,6 +49,7 @@ CREATE TABLE IF NOT EXISTS runs (
     params_json TEXT,
     status TEXT NOT NULL,
     metrics_json TEXT,
+    config_json TEXT,
     artifact_path TEXT,
     error TEXT
 );
@@ -69,6 +71,8 @@ CREATE TABLE IF NOT EXISTS alert_monitors (
     strategy TEXT NOT NULL,
     symbols_json TEXT NOT NULL,
     params_json TEXT NOT NULL DEFAULT '{}',
+    cash REAL NOT NULL DEFAULT 100000.0,
+    start TEXT,
     notify_enabled INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
@@ -140,9 +144,26 @@ def _connect() -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA journal_mode=WAL')
     conn.executescript(_SCHEMA)
+    _migrate_schema(conn)
     if _adopt_orphans_on_connect:
         _adopt_orphaned_runs(conn)
     return conn
+
+
+def _migrate_schema(conn: sqlite3.Connection) -> None:
+    """Idempotently add newer columns to existing SQLite databases."""
+    run_cols = {row['name'] for row in conn.execute('PRAGMA table_info(runs)').fetchall()}
+    if 'config_json' not in run_cols:
+        conn.execute('ALTER TABLE runs ADD COLUMN config_json TEXT')
+
+    mon_cols = {row['name'] for row in conn.execute('PRAGMA table_info(alert_monitors)').fetchall()}
+    if 'cash' not in mon_cols:
+        conn.execute(
+            f'ALTER TABLE alert_monitors ADD COLUMN cash REAL NOT NULL DEFAULT {DEFAULT_ALERT_CASH}'
+        )
+    if 'start' not in mon_cols:
+        conn.execute('ALTER TABLE alert_monitors ADD COLUMN start TEXT')
+    conn.commit()
 
 
 def adopt_orphaned_runs() -> None:
@@ -259,6 +280,8 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     d['symbols'] = json.loads(d['symbols']) if d.get('symbols') else []
     d['params'] = json.loads(d.pop('params_json')) if d.get('params_json') else {}
     d['metrics'] = json.loads(d.pop('metrics_json')) if d.get('metrics_json') else None
+    raw_cfg = d.pop('config_json', None)
+    d['config'] = json.loads(raw_cfg) if raw_cfg else {}
     return d
 
 
@@ -299,16 +322,17 @@ def _prune_locked(conn: sqlite3.Connection) -> None:
 def create_run(
     *, kind: str, strategy: str = None, symbols: Iterable[str] = (),
     start: str = None, end: str = None, cash: float = None, slippage: float = None,
-    params: dict = None,
+    params: dict = None, config: dict = None,
 ) -> str:
     run_id = uuid.uuid4().hex[:12]
     with _write_tx() as conn:
         conn.execute(
             'INSERT INTO runs (id, kind, created_at, strategy, symbols, start, end, '
-            'cash, slippage, params_json, status) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'cash, slippage, params_json, config_json, status) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             (
                 run_id, kind, time.time(), strategy, json.dumps(list(symbols)),
-                start, end, cash, slippage, json.dumps(params or {}), 'running',
+                start, end, cash, slippage, json.dumps(params or {}),
+                json.dumps(jsonable(config or {})), 'running',
             ),
         )
         # On insert, so the history is bounded at the one point it can grow.
@@ -505,12 +529,15 @@ def delete_all_sessions() -> None:
 # ---------------------------------------------------------------------
 
 def _monitor_to_dict(row: sqlite3.Row) -> dict:
+    raw_cash = row['cash']
     return {
         'id': row['id'],
         'name': row['name'] or '',
         'strategy': row['strategy'],
         'symbols': json.loads(row['symbols_json']) if row['symbols_json'] else [],
         'params': json.loads(row['params_json']) if row['params_json'] else {},
+        'cash': float(raw_cash) if raw_cash is not None else DEFAULT_ALERT_CASH,
+        'start': row['start'] or None,
         'notify_enabled': bool(row['notify_enabled']),
         'created_at': float(row['created_at']),
         'updated_at': float(row['updated_at']),
@@ -548,6 +575,8 @@ def create_alert_monitor(
     symbols: Iterable[str],
     params: dict = None,
     name: str = '',
+    cash: float = DEFAULT_ALERT_CASH,
+    start: Optional[str] = None,
     notify_enabled: bool = True,
     monitor_id: Optional[str] = None,
     created_at: Optional[float] = None,
@@ -555,17 +584,20 @@ def create_alert_monitor(
     now = time.time()
     mid = (monitor_id or '').strip() or uuid.uuid4().hex[:12]
     ts_created = float(created_at) if created_at is not None else now
+    clean_start = (start or '').strip() or None
     with _write_tx() as conn:
         conn.execute(
             'INSERT INTO alert_monitors '
-            '(id, name, strategy, symbols_json, params_json, notify_enabled, created_at, updated_at) '
-            'VALUES (?,?,?,?,?,?,?,?)',
+            '(id, name, strategy, symbols_json, params_json, cash, start, notify_enabled, created_at, updated_at) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?)',
             (
                 mid,
                 (name or '').strip(),
                 strategy,
                 json.dumps(list(symbols)),
                 json.dumps(jsonable(params or {})),
+                float(cash),
+                clean_start,
                 1 if notify_enabled else 0,
                 ts_created,
                 now,
@@ -582,10 +614,13 @@ def update_alert_monitor(
     symbols: Iterable[str],
     params: dict,
     name: str = '',
+    cash: float = DEFAULT_ALERT_CASH,
+    start: Optional[str] = None,
     notify_enabled: bool = True,
     clear_snapshot: bool = False,
 ) -> Optional[dict]:
     now = time.time()
+    clean_start = (start or '').strip() or None
     with _write_tx() as conn:
         existing = conn.execute(
             'SELECT id FROM alert_monitors WHERE id=?', (monitor_id,),
@@ -595,13 +630,15 @@ def update_alert_monitor(
         if clear_snapshot:
             conn.execute(
                 'UPDATE alert_monitors SET name=?, strategy=?, symbols_json=?, params_json=?, '
-                'notify_enabled=?, updated_at=?, last_snapshot_json=NULL, '
+                'cash=?, start=?, notify_enabled=?, updated_at=?, last_snapshot_json=NULL, '
                 'last_checked_at=NULL, last_error=NULL WHERE id=?',
                 (
                     (name or '').strip(),
                     strategy,
                     json.dumps(list(symbols)),
                     json.dumps(jsonable(params or {})),
+                    float(cash),
+                    clean_start,
                     1 if notify_enabled else 0,
                     now,
                     monitor_id,
@@ -610,12 +647,14 @@ def update_alert_monitor(
         else:
             conn.execute(
                 'UPDATE alert_monitors SET name=?, strategy=?, symbols_json=?, params_json=?, '
-                'notify_enabled=?, updated_at=? WHERE id=?',
+                'cash=?, start=?, notify_enabled=?, updated_at=? WHERE id=?',
                 (
                     (name or '').strip(),
                     strategy,
                     json.dumps(list(symbols)),
                     json.dumps(jsonable(params or {})),
+                    float(cash),
+                    clean_start,
                     1 if notify_enabled else 0,
                     now,
                     monitor_id,

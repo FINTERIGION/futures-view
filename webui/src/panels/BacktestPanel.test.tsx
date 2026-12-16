@@ -422,4 +422,32 @@ describe('backtest results hierarchy and trade-to-chart linkage', () => {
     expect(await screen.findByText('1,200')).toBeInTheDocument()
     expect(screen.getByText('-300')).toBeInTheDocument()
   })
+
+  it('applies strategy recommended_symbols and submits execution & risk settings', async () => {
+    const user = userEvent.setup()
+    vi.mocked(strategiesApi.list).mockResolvedValue([
+      { ...STRATEGIES[0], recommended_symbols: ['RB', 'HC', 'I'] },
+      STRATEGIES[1],
+    ])
+    localStorage.setItem('ft.strategy', JSON.stringify('double_ma'))
+    renderPanel()
+
+    const applyBtn = await screen.findByRole('button', { name: 'Apply recommended (3)' })
+    await user.click(applyBtn)
+    expect(screen.getByText('3 products selected')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Execution & Risk' }))
+    await user.selectOptions(screen.getByLabelText('Roll mode'), 'oi')
+    fireEvent.change(screen.getByLabelText('Limit-lock guard (%)'), { target: { value: '3.5' } })
+    fireEvent.change(screen.getByLabelText('Min volume'), { target: { value: '200' } })
+
+    await user.click(screen.getByRole('button', { name: /run backtest/i }))
+    await waitFor(() => expect(backtestApi.start).toHaveBeenCalled())
+    expect(vi.mocked(backtestApi.start).mock.calls[0][0]).toMatchObject({
+      symbols: ['RB', 'HC', 'I'],
+      roll_mode: 'oi',
+      limit_lock_pct: 0.035,
+      min_volume: 200,
+    })
+  })
 })

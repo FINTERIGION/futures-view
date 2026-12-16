@@ -39,5 +39,14 @@ Loaded at import into `datafeed.products.PRODUCTS`. Managed via `list_products()
 | `margin_rate` | `float` | Initial margin ratio (fraction of notional) |
 | `commission_rate` | `float` (optional) | Commission as fraction of notional |
 | `commission_per_lot` | `float` (optional) | Fixed commission in CNY per lot |
+| `close_today_rate` | `float >= 0` (optional) | Same-bar close-today (平今) commission rate (only with `commission_rate`; `0` = free close-today; omitted = same as `commission_rate`) |
+| `close_today_per_lot` | `float >= 0` (optional) | Same-bar close-today (平今) fixed fee in CNY per lot (only with `commission_per_lot`; `0` = free close-today; omitted = same as `commission_per_lot`) |
 | `main_months` | `list[int]` (optional) | Active delivery months (default `[1, 5, 9]`) |
 | `roll_lead_months` | `int` (optional) | Months before delivery month to roll out (default `1`; rolls on the 1st calendar day of `delivery_month - roll_lead_months`) |
+
+## Continuous Series (`DataManager.load_series_dataframe`)
+
+- `weighted`: OI-weighted continuous index (`data/{SYMBOL}_weighted.csv`).
+- `main`: Unadjusted dominant continuous contract stitched by `roll_mode` (`calendar` or causal `oi`).
+- `main_adj`: Multiplicatively backward-adjusted roll-free main series (computed strictly from within-contract log returns, anchored to the window's final valid close).
+- `m01`–`m12`: Single delivery-month continuous series.

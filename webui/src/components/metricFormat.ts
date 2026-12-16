@@ -8,7 +8,12 @@ const PERCENT_KEYS = new Set([
   'share',
 ])
 const NEGATIVE_IS_BAD = new Set(['max_drawdown'])
-const POSITIVE_IS_BAD = new Set(['n_forced_liquidations', 'n_rejected_orders'])
+const POSITIVE_IS_BAD = new Set([
+  'n_forced_liquidations',
+  'n_rejected_orders',
+  'n_limit_blocks',
+  'n_liquidity_skips',
+])
 const NEUTRAL_KEYS = new Set(['final_equity', 'n_trades', 'turnover', 'share'])
 
 export function formatMetricValue(

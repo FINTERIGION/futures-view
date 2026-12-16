@@ -232,3 +232,69 @@ def test_validate_product_rejects_bad_codes_booleans_negative_or_non_finite_cost
         with pytest.raises(ValueError):
             validate_product('ZZ', spec)
 
+
+def test_validate_product_and_costs_support_optional_close_today_fees(tmp_path):
+    from datafeed.products import PRODUCTS, save_registry, validate_product
+
+    rate_base = {
+        'exchange': 'SHFE',
+        'name': 'CloseTodayRate',
+        'name_zh': '平今比例',
+        'start_year': 2020,
+        'multiplier': 10,
+        'tick_size': 1,
+        'margin_rate': 0.1,
+        'commission_rate': 0.0001,
+        'close_today_rate': 0.0,
+    }
+    valid_rate = validate_product('ZZ', rate_base)
+    assert valid_rate['close_today_rate'] == 0.0
+    assert 'close_today_per_lot' not in valid_rate
+
+    per_lot_base = {
+        'exchange': 'DCE',
+        'name': 'CloseTodayLot',
+        'name_zh': '平今固定',
+        'start_year': 2020,
+        'multiplier': 10,
+        'tick_size': 1,
+        'margin_rate': 0.1,
+        'commission_per_lot': 3.0,
+        'close_today_per_lot': 6.0,
+    }
+    valid_lot = validate_product('ZY', per_lot_base)
+    assert valid_lot['close_today_per_lot'] == 6.0
+    assert 'close_today_rate' not in valid_lot
+
+    # Mismatched modes and negative/non-finite values are rejected.
+    for bad in (
+        {**rate_base, 'close_today_per_lot': 1.0},
+        {**rate_base, 'close_today_rate': -0.0001},
+        {**rate_base, 'close_today_rate': float('nan')},
+        {**per_lot_base, 'close_today_rate': 0.0001},
+        {**per_lot_base, 'close_today_per_lot': -1.0},
+    ):
+        with pytest.raises(ValueError):
+            validate_product('ZZ', bad)
+
+    # product_costs mirrors close-today fields (None when omitted).
+    PRODUCTS['ZZ_CT'] = valid_rate
+    try:
+        costs = product_costs('ZZ_CT')
+        assert costs['close_today_rate'] == 0.0
+        assert costs['close_today_per_lot'] is None
+    finally:
+        del PRODUCTS['ZZ_CT']
+
+    # save_registry formats close_today_rate in scientific notation and round-trips cleanly.
+    reg_file = tmp_path / 'products.json'
+    snapshot = dict(PRODUCTS)
+    try:
+        save_registry({'ZZ': {**rate_base, 'close_today_rate': 0.00025}}, path=str(reg_file))
+        raw_text = reg_file.read_text(encoding='utf-8')
+        assert '"close_today_rate": 2.5e-04' in raw_text
+    finally:
+        PRODUCTS.clear()
+        PRODUCTS.update(snapshot)
+
+

@@ -11,6 +11,9 @@ export interface Column<T> {
    * the digits to one width, so a column of numbers can be scanned down
    * instead of read across. */
   numeric?: boolean
+  /** Allow long cell values (e.g. a multi-symbol universe) to wrap across
+   * lines instead of pushing the table wide on one row. */
+  wrap?: boolean
 }
 
 export function Table<T>({
@@ -79,11 +82,15 @@ export function Table<T>({
                   }}
                   style={onRowClick ? { cursor: 'pointer' } : undefined}
                 >
-                  {columns.map((col) => (
-                    <td key={col.key} className={col.numeric ? 'col-num' : undefined}>
-                      {col.render(row)}
-                    </td>
-                  ))}
+                  {columns.map((col) => {
+                    const cls = [col.numeric ? 'col-num' : '', col.wrap ? 'col-wrap' : ''].filter(Boolean).join(' ')
+                    const content = col.render(row)
+                    return (
+                      <td key={col.key} className={cls || undefined}>
+                        {col.wrap ? <div className="col-wrap-content">{content}</div> : content}
+                      </td>
+                    )
+                  })}
                 </tr>
                 {expanded && (
                   <tr className="row-expand">

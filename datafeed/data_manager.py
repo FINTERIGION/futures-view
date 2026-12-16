@@ -10,9 +10,11 @@ real contract keeps only the bars where it actually printed -- see
 """
 
 import logging
+import math
 import os
 import re
 
+import numpy as np
 import pandas as pd
 
 DATAFEED_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -25,10 +27,12 @@ from .products import require_products, roll_rule
 from .roll_calendar import (
     annotate_expiries,
     build_date_contract_map,
+    build_oi_contract_map,
     colliding_codes,
     contract_feed_name,
     mapping_as_dates,
     normalize_contract_code,
+    normalize_roll_mode,
     roll_date,
 )
 
@@ -43,6 +47,7 @@ def normalize_series_name(series: str | None) -> str:
     Supported values:
       * ``'weighted'`` -- OI-weighted continuous index (default)
       * ``'main'``     -- calendar-roll main continuous contract
+      * ``'main_adj'`` -- backward-adjusted roll-free main continuous contract
       * ``'m01'``..``'m12'`` -- delivery-month continuous contract
     """
     if series is None:
@@ -50,12 +55,12 @@ def normalize_series_name(series: str | None) -> str:
     text = str(series).strip().lower()
     if not text or text == 'weighted':
         return 'weighted'
-    if text == 'main':
-        return 'main'
+    if text in ('main', 'main_adj'):
+        return text
     if _MONTH_SERIES_RE.match(text):
         return text
     raise ValueError(
-        f"Unsupported series {series!r}; expected 'weighted', 'main', or 'm01'..'m12'"
+        f"Unsupported series {series!r}; expected 'weighted', 'main', 'main_adj', or 'm01'..'m12'"
     )
 
 
@@ -254,24 +259,105 @@ class DataManager:
             )
         return out
 
+    @classmethod
+    def _back_adjust_main_series(
+        cls,
+        selected: pd.DataFrame,
+        raw_with_feed: pd.DataFrame,
+        symbol: str,
+        start_date: str = None,
+        end_date: str = None,
+    ) -> pd.DataFrame:
+        """Multiplicatively back-adjust a main continuous series (``anchor='last'``).
+
+        Each session's log return is computed strictly within the physical
+        contract printing on that date (looking up that same contract's prior
+        close from ``raw_with_feed`` so roll days carry zero roll gap), then
+        anchored to the final bar of the requested window so chart prices match
+        the live contract.
+        """
+        if selected.empty:
+            raise ValueError(f"No contract bars available for {symbol} (main_adj)")
+
+        work_raw = raw_with_feed[['date', '_feed', 'close']].copy()
+        work_raw['date'] = pd.to_datetime(work_raw['date']).dt.normalize()
+        work_raw['close'] = pd.to_numeric(work_raw['close'], errors='coerce')
+        work_raw = (
+            work_raw.sort_values(['_feed', 'date'])
+            .drop_duplicates(subset=['_feed', 'date'], keep='last')
+        )
+        work_raw['_prev_close'] = work_raw.groupby('_feed', sort=False)['close'].shift(1)
+        prev_lookup = dict(
+            zip(zip(work_raw['_feed'], work_raw['date']), work_raw['_prev_close'])
+        )
+
+        sel = selected.copy()
+        sel['date'] = pd.to_datetime(sel['date']).dt.normalize()
+        sel = sel.sort_values('date').drop_duplicates(subset=['date'], keep='last')
+        feed_col = sel['_feed'].tolist()
+        dates_col = sel['date'].tolist()
+
+        full = cls._finalize_contract_series(sel, symbol, 'main_adj')
+        closes = full['close'].to_numpy(dtype='float64')
+        logret = np.zeros(len(full), dtype='float64')
+        for idx, (fname, dt) in enumerate(zip(feed_col, dates_col)):
+            cur = float(closes[idx])
+            prev = prev_lookup.get((fname, dt))
+            if (
+                prev is not None
+                and math.isfinite(float(prev))
+                and float(prev) > 0
+                and math.isfinite(cur)
+                and cur > 0
+            ):
+                logret[idx] = math.log(cur / float(prev))
+        full['_cum'] = np.cumsum(logret)
+
+        if start_date:
+            full = full[full.index >= pd.to_datetime(start_date)]
+        if end_date:
+            full = full[full.index <= pd.to_datetime(end_date)]
+        if full.empty:
+            raise ValueError(
+                f"Filtered data is empty for {symbol} (main_adj). Check that the date range "
+                f"[{start_date}, {end_date}] falls within the available data."
+            )
+
+        out = full.copy()
+        valid = out['close'].notna() & (out['close'] > 0)
+        if valid.any():
+            last_pos = int(np.where(valid.to_numpy())[0][-1])
+            cum = out['_cum'].to_numpy(dtype='float64')
+            c_arr = out['close'].to_numpy(dtype='float64')
+            adj_close = c_arr[last_pos] * np.exp(cum - cum[last_pos])
+            with np.errstate(divide='ignore', invalid='ignore'):
+                scale = np.where(valid.to_numpy(), adj_close / c_arr, np.nan)
+            for col in _PRICE_COLS:
+                out[col] = out[col].to_numpy(dtype='float64') * scale
+        return out[_ALIGN_COLS + ['contract']]
+
     def load_series_dataframe(
         self,
         series: str = 'weighted',
         start_date: str = None,
         end_date: str = None,
         symbol: str = None,
+        roll_mode: str = 'calendar',
     ) -> pd.DataFrame:
-        """Load a daily OHLCV frame for ``weighted``, ``main``, or ``m01``..``m12``.
+        """Load a daily OHLCV frame for ``weighted``, ``main``, ``main_adj``, or ``m01``..``m12``.
 
         ``weighted`` delegates directly to :meth:`load_dataframe`.
-        ``main`` builds the calendar-roll dominant continuous contract from
-        ``data/{symbol}.csv`` using the product's declared ``main_months`` and
-        ``roll_lead_months`` (matching the backtest execution roll calendar).
+        ``main`` builds the dominant continuous contract from
+        ``data/{symbol}.csv`` using ``roll_mode`` (``'calendar'`` or ``'oi'``)
+        and the product's declared ``main_months`` and ``roll_lead_months``.
+        ``main_adj`` backward-adjusts ``main`` multiplicatively across roll
+        boundaries so chart prices are roll-gap free.
         ``m01``..``m12`` builds a continuous series for a single delivery month,
         rolling smoothly into next year's contract once the expiring contract
         passes its roll date and next year's contract has started printing.
         """
         norm = normalize_series_name(series)
+        mode = normalize_roll_mode(roll_mode)
         symbol = self._sym(symbol)
         if norm == 'weighted':
             return self.load_dataframe(start_date=start_date, end_date=end_date, symbol=symbol)
@@ -285,15 +371,24 @@ class DataManager:
         rule = roll_rule(symbol)
         lead = rule['lead_months']
 
-        if norm == 'main':
+        if norm in ('main', 'main_adj'):
             trading_index = pd.DatetimeIndex(sorted(raw['date'].unique()))
-            mapping = build_date_contract_map(
-                trading_index,
-                raw,
-                warn=False,
-                main_months=rule['main_months'],
-                lead_months=lead,
-            )
+            if mode == 'oi':
+                mapping = build_oi_contract_map(
+                    trading_index,
+                    raw,
+                    warn=False,
+                    main_months=rule['main_months'],
+                    lead_months=lead,
+                )
+            else:
+                mapping = build_date_contract_map(
+                    trading_index,
+                    raw,
+                    warn=False,
+                    main_months=rule['main_months'],
+                    lead_months=lead,
+                )
             if not mapping:
                 raise ValueError(
                     f"Roll calendar produced no main contracts for {symbol}. "
@@ -304,13 +399,19 @@ class DataManager:
                 contract_feed_name(code, expiry, colliding)
                 for code, expiry in zip(raw['contract'], raw['expiry'])
             ]
+            raw_with_feed = raw.assign(_feed=feed_names)
             keep = [
                 mapping.get(dt) == fname
-                for dt, fname in zip(raw['date'], feed_names)
+                for dt, fname in zip(raw_with_feed['date'], feed_names)
             ]
-            selected = raw.loc[keep]
-            return self._finalize_contract_series(
-                selected, symbol, norm, start_date=start_date, end_date=end_date,
+            selected = raw_with_feed.loc[keep]
+            if norm == 'main':
+                return self._finalize_contract_series(
+                    selected, symbol, norm, start_date=start_date, end_date=end_date,
+                )
+            return self._back_adjust_main_series(
+                selected, raw_with_feed, symbol,
+                start_date=start_date, end_date=end_date,
             )
 
         target_month = int(norm[1:])
@@ -462,21 +563,34 @@ class DataManager:
         weighted_src: pd.DataFrame,
         calendar: pd.DatetimeIndex,
         first_print,
+        roll_mode: str = 'calendar',
     ) -> dict:
         """Build the weighted series + real-contract bundle for one product."""
+        mode = normalize_roll_mode(roll_mode)
         raw = annotate_expiries(
             self._drop_priceless_rows(self.load_contracts_dataframe(symbol), symbol)
         )
         weighted_df = self._align_contract_ohlc(weighted_src, calendar)
 
         rule = roll_rule(symbol)
-        mapping = build_date_contract_map(
-            calendar,
-            raw,
-            listed_from=first_print,
-            main_months=rule['main_months'],
-            lead_months=rule['lead_months'],
-        )
+        oi_roll_pending = None
+        if mode == 'oi':
+            mapping, oi_roll_pending = build_oi_contract_map(
+                calendar,
+                raw,
+                listed_from=first_print,
+                main_months=rule['main_months'],
+                lead_months=rule['lead_months'],
+                return_pending=True,
+            )
+        else:
+            mapping = build_date_contract_map(
+                calendar,
+                raw,
+                listed_from=first_print,
+                main_months=rule['main_months'],
+                lead_months=rule['lead_months'],
+            )
         calendar_codes = []
         seen_cal = set()
         for code in mapping.values():
@@ -550,12 +664,15 @@ class DataManager:
             'calendar_codes': calendar_codes,
             'exec_price_df': exec_price_df,
             'first_print': first_print,
+            'roll_mode': mode,
+            'oi_roll_pending': oi_roll_pending,
         }
 
     def get_universe_bundle(
         self,
         start_date: str = None,
         end_date: str = None,
+        roll_mode: str = 'calendar',
     ) -> dict:
         """Build weighted + real-contract bundles for every loaded product.
 
@@ -568,6 +685,7 @@ class DataManager:
         dict
             symbols, calendar, products[symbol] -> per-product bundle
         """
+        mode = normalize_roll_mode(roll_mode)
         frames = {}
         first_prints = {}
         for symbol in self.symbols:
@@ -595,13 +713,14 @@ class DataManager:
         products = {}
         for symbol in self.symbols:
             products[symbol] = self._bundle_symbol(
-                symbol, frames[symbol], calendar, first_prints[symbol]
+                symbol, frames[symbol], calendar, first_prints[symbol], roll_mode=mode,
             )
 
         return {
             'symbols': list(self.symbols),
             'calendar': calendar,
             'products': products,
+            'roll_mode': mode,
         }
 
     def get_contract_bundle(
@@ -609,6 +728,7 @@ class DataManager:
         start_date: str = None,
         end_date: str = None,
         symbol: str = None,
+        roll_mode: str = 'calendar',
     ) -> dict:
         """Build weighted + all real-contract frames for one product.
 
@@ -616,10 +736,10 @@ class DataManager:
         """
         symbol = self._sym(symbol)
         if self.symbols == [symbol]:
-            universe = self.get_universe_bundle(start_date, end_date)
+            universe = self.get_universe_bundle(start_date, end_date, roll_mode=roll_mode)
             return universe['products'][symbol]
         dm = DataManager(symbols=[symbol], update=False)
-        universe = dm.get_universe_bundle(start_date, end_date)
+        universe = dm.get_universe_bundle(start_date, end_date, roll_mode=roll_mode)
         return universe['products'][symbol]
 
     def get_raw_dataframe(self, symbol: str = None) -> pd.DataFrame:

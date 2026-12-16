@@ -165,6 +165,23 @@ def validate_product(code: str, meta: dict) -> dict:
             raise ValueError(f'commission_rate must be a finite number >= 0, got {raw_rate!r}')
         out['commission_rate'] = float(raw_rate)
         out.pop('commission_per_lot', None)
+        if out.get('close_today_per_lot') is not None:
+            raise ValueError('close_today_per_lot is only valid when commission_per_lot is set')
+        out.pop('close_today_per_lot', None)
+        if out.get('close_today_rate') is not None:
+            raw_ct = out['close_today_rate']
+            if (
+                not isinstance(raw_ct, (int, float))
+                or isinstance(raw_ct, bool)
+                or not math.isfinite(raw_ct)
+                or raw_ct < 0
+            ):
+                raise ValueError(
+                    f'close_today_rate must be a finite number >= 0, got {raw_ct!r}'
+                )
+            out['close_today_rate'] = float(raw_ct)
+        else:
+            out.pop('close_today_rate', None)
     else:
         raw_per_lot = out['commission_per_lot']
         if (
@@ -178,6 +195,23 @@ def validate_product(code: str, meta: dict) -> dict:
             )
         out['commission_per_lot'] = float(raw_per_lot)
         out.pop('commission_rate', None)
+        if out.get('close_today_rate') is not None:
+            raise ValueError('close_today_rate is only valid when commission_rate is set')
+        out.pop('close_today_rate', None)
+        if out.get('close_today_per_lot') is not None:
+            raw_ct = out['close_today_per_lot']
+            if (
+                not isinstance(raw_ct, (int, float))
+                or isinstance(raw_ct, bool)
+                or not math.isfinite(raw_ct)
+                or raw_ct < 0
+            ):
+                raise ValueError(
+                    f'close_today_per_lot must be a finite number >= 0, got {raw_ct!r}'
+                )
+            out['close_today_per_lot'] = float(raw_ct)
+        else:
+            out.pop('close_today_per_lot', None)
 
     if 'main_months' in out:
         out['main_months'] = normalize_main_months(out['main_months'])
@@ -191,7 +225,7 @@ def validate_product(code: str, meta: dict) -> dict:
     return out
 
 
-_COMMISSION_RATE_RE = re.compile(r'("commission_rate": )([-+0-9.eE]+)')
+_COMMISSION_RATE_RE = re.compile(r'("(?:commission_rate|close_today_rate)": )([-+0-9.eE]+)')
 
 
 def _scientific(value: float) -> str:
@@ -277,16 +311,24 @@ def product_costs(symbol: str) -> dict:
         mode = 'per_lot'
         per_lot = float(per_lot)
         rate = None
+        ct_per_lot = meta.get('close_today_per_lot')
+        ct_per_lot = float(ct_per_lot) if ct_per_lot is not None else None
+        ct_rate = None
     else:
         mode = 'rate'
         per_lot = None
         rate = float(rate if rate is not None else 0.0002)
+        ct_rate = meta.get('close_today_rate')
+        ct_rate = float(ct_rate) if ct_rate is not None else None
+        ct_per_lot = None
     return {
         'multiplier': meta['multiplier'],
         'margin_rate': float(meta.get('margin_rate', 0.10)),
         'commission_mode': mode,
         'commission_rate': rate,
         'commission_per_lot': per_lot,
+        'close_today_rate': ct_rate,
+        'close_today_per_lot': ct_per_lot,
     }
 
 

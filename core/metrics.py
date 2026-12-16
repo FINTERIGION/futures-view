@@ -38,6 +38,8 @@ def compute_metrics(
     rejected_count: int = 0,
     blown_up: bool = False,
     risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
+    limit_block_count: int = 0,
+    liquidity_skip_count: int = 0,
 ) -> dict:
     if not equity_records:
         return {}
@@ -190,6 +192,8 @@ def compute_metrics(
         'n_losing': len(losing),
         'n_forced_liquidations': liquidation_count,
         'n_rejected_orders': rejected_count,
+        'n_limit_blocks': int(limit_block_count),
+        'n_liquidity_skips': int(liquidity_skip_count),
         # True when the run stopped early on an insolvent account: every metric
         # here then describes a truncated window, not the requested one.
         'blown_up': blown_up,

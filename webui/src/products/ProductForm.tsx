@@ -134,6 +134,25 @@ export function ProductFormFields({ f }: { f: ProductFormHandle }) {
             </select>
           </div>
         </div>
+        <div className="field">
+          <label htmlFor={`${idPrefix}-close-today`}>{t('products.closeTodayCommission')}</label>
+          <div className="input-group">
+            <input
+              id={`${idPrefix}-close-today`}
+              type="number"
+              step="0.1"
+              min="0"
+              placeholder={t('products.closeTodayPlaceholder')}
+              value={f.form.close_today_value}
+              onChange={(e) => f.set('close_today_value', e.target.value)}
+            />
+            <span className="input-unit">
+              {f.form.commission_mode === 'rate'
+                ? t('products.commissionModeRate')
+                : t('products.commissionModePerLot')}
+            </span>
+          </div>
+        </div>
         <div className="field field-wide">
           <label>{t('products.mainMonths')}</label>
           <div className="month-picker">

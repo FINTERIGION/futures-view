@@ -72,7 +72,12 @@ export function RunHistory({
 
   const columns: Column<RunSummary>[] = [
     { key: 'strategy', header: t('common.strategy'), render: (r) => r.strategy ?? '—' },
-    { key: 'symbols', header: t('common.symbols'), render: (r) => r.symbols.join(', ') },
+    {
+      key: 'symbols',
+      header: t('common.symbols'),
+      wrap: true,
+      render: (r) => (r.symbols.length > 0 ? r.symbols.join(', ') : '—'),
+    },
     { key: 'start', header: t('common.start'), render: (r) => r.start ?? '—' },
     { key: 'end', header: t('common.end'), render: (r) => r.end ?? '—' },
     {

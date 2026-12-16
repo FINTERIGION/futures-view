@@ -394,9 +394,13 @@ def test_alert_preview_end_to_end_through_the_api(client):
     )
     assert set(row['stop']) == {'price', 'distance'}
     assert set(row['take_profit']) == {'price', 'distance'}
-    dumped = json.dumps(snap)
-    assert 'lots' not in dumped
-    assert '"size"' not in dumped
+    assert snap['ref_cash'] == pytest.approx(100_000.0)
+    assert isinstance(snap['equity'], (int, float))
+    assert isinstance(row['held_lots'], int)
+    assert isinstance(row['delta_lots'], int)
+    assert isinstance(row['target_lots'], int)
+    assert 'est_margin' in row
+    assert 'roll' in row
     assert len(store_module.list_runs(limit=1000)) == before
 
 
@@ -2114,4 +2118,61 @@ def test_bars_and_market_cache_invalidate_blocks_stale_concurrent_load(monkeypat
     assert mc.get(['SA'], None, None) == {'version': 1}
     assert mc.get(['SA'], None, None) == {'version': 2}
     assert m_calls == 2
+
+
+def test_backtest_api_persists_execution_config_and_product_close_today_fee(client, monkeypatch):
+    seen_roll_modes = []
+
+    def fake_get(symbols, start, end, update=False, roll_mode='calendar'):
+        seen_roll_modes.append(roll_mode)
+        return build_trending_market(tuple(symbols))
+
+    monkeypatch.setattr(marketcache_module.cache, 'get', fake_get)
+
+    resp = client.post('/api/backtest', json={
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'start': '2024-01-01',
+        'end': '2024-06-01',
+        'cash': 100_000.0,
+        'slippage': 1.0,
+        'roll_mode': 'oi',
+        'limit_lock_pct': 0.035,
+        'min_volume': 50.0,
+    })
+    assert resp.status_code == 200, resp.text
+    job = _wait_job(client, resp.json()['job_id'])
+    assert job['status'] == 'done', job
+    assert seen_roll_modes == ['oi']
+    assert 'n_limit_blocks' in job['result']['metrics']
+    assert 'n_liquidity_skips' in job['result']['metrics']
+
+    run_detail = client.get(f"/api/runs/{resp.json()['run_id']}").json()
+    assert run_detail['config'] == {
+        'roll_mode': 'oi',
+        'limit_lock_pct': 0.035,
+        'min_volume': 50.0,
+    }
+
+    # Invalid execution config rejected with 422 before creating a run.
+    bad = client.post('/api/backtest', json={
+        'strategy': 'double_ma', 'symbols': ['SA'],
+        'start': '2024-01-01', 'end': '2024-06-01',
+        'limit_lock_pct': 1.5,
+    })
+    assert bad.status_code == 422
+
+    # Product close-today commission round-trips through POST / GET / DELETE.
+    created = client.post('/api/products/ZZCT', json={
+        'exchange': 'SHFE', 'name': 'CloseTodayTest', 'name_zh': '平今测试',
+        'start_year': 2020, 'multiplier': 10, 'tick_size': 1, 'margin_rate': 0.1,
+        'commission_rate': 0.0001, 'close_today_rate': 0.0,
+    })
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body['close_today_rate'] == 0.0
+    assert body['costs']['close_today_rate'] == 0.0
+    assert body['costs']['close_today_per_lot'] is None
+    client.delete('/api/products/ZZCT')
+
 

@@ -18,19 +18,27 @@ from typing import Optional, Tuple
 from core.market import MarketData, build_market_data
 from datafeed.data_manager import DataManager
 from datafeed.products import require_products
+from datafeed.roll_calendar import normalize_roll_mode
 
 from web.config import MARKET_CACHE_SIZE
 
 logger = logging.getLogger('futuresview.web')
 
-_Key = Tuple[Tuple[str, ...], Optional[str], Optional[str]]
+_Key = Tuple[Tuple[str, ...], Optional[str], Optional[str], str]
 
 
-def load_market(symbols, start: str, end: str, update: bool = False) -> MarketData:
+def load_market(
+    symbols,
+    start: str,
+    end: str,
+    update: bool = False,
+    roll_mode: str = 'calendar',
+) -> MarketData:
     """Build the ``MarketData`` for ``symbols`` over ``[start, end]`` from disk."""
     resolved = require_products(symbols)
+    mode = normalize_roll_mode(roll_mode)
     dm = DataManager(symbols=resolved, update=update)
-    universe = dm.get_universe_bundle(start_date=start, end_date=end)
+    universe = dm.get_universe_bundle(start_date=start, end_date=end, roll_mode=mode)
     return build_market_data(universe)
 
 
@@ -42,12 +50,25 @@ class MarketCache:
         self._generation = 0
 
     @staticmethod
-    def _key(symbols, start: Optional[str], end: Optional[str]) -> _Key:
+    def _key(
+        symbols,
+        start: Optional[str],
+        end: Optional[str],
+        roll_mode: str = 'calendar',
+    ) -> _Key:
         """Symbols in the order given -- deliberately not sorted."""
-        return (tuple(symbols), start, end)
+        return (tuple(symbols), start, end, normalize_roll_mode(roll_mode))
 
-    def get(self, symbols, start: str, end: str, update: bool = False) -> MarketData:
-        key = self._key(symbols, start, end)
+    def get(
+        self,
+        symbols,
+        start: str,
+        end: str,
+        update: bool = False,
+        roll_mode: str = 'calendar',
+    ) -> MarketData:
+        mode = normalize_roll_mode(roll_mode)
+        key = self._key(symbols, start, end, mode)
         with self._lock:
             if not update:
                 hit = self._store.get(key)
@@ -56,7 +77,10 @@ class MarketCache:
                     return hit
             gen = self._generation
 
-        market = load_market(symbols, start, end, update=update)
+        if mode == 'calendar':
+            market = load_market(symbols, start, end, update=update)
+        else:
+            market = load_market(symbols, start, end, update=update, roll_mode=mode)
         with self._lock:
             if self._generation == gen:
                 self._store[key] = market

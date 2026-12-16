@@ -19,6 +19,7 @@ import type {
   NotifyProviderInfo,
   Product,
   ProductInput,
+  RollMode,
   RollPoint,
   RunDetail,
   RunPrice,
@@ -114,6 +115,9 @@ export interface BacktestParams {
    * Omitted, the engine uses the strategy's declared defaults
    * (web/schemas.py defaults this to `{}`). */
   params?: Record<string, unknown>
+  roll_mode?: RollMode
+  limit_lock_pct?: number
+  min_volume?: number
 }
 
 export const backtestApi = {
@@ -125,6 +129,7 @@ export interface AlertPreviewParams {
   symbols: string[]
   /** Remembered overrides for this strategy; omitted, the class defaults run. */
   params?: Record<string, unknown>
+  cash?: number
   start?: string
   end?: string
   monitor_id?: string
