@@ -201,6 +201,7 @@ export interface FactorYearRow {
 }
 
 export interface FactorComponentStat {
+  id?: string
   key: string
   label: string
   weight: number

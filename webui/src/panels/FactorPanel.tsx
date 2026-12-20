@@ -183,10 +183,11 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
   const rows = useMemo<FactorDraftRow[]>(() => {
     if (!catalog) return rawRows
     const firstOk = catalog.find((f) => f.errors.length === 0)
-    return rawRows.map((row) => {
+    return rawRows.map((row, rowIdx) => {
       const match = catalog.find((f) => f.key === row.key && f.errors.length === 0) ?? firstOk
       if (!match) return row
-      const prefillParams = initialPrefill?.factors?.find((it) => it.key === match.key)?.params
+      const prefillItem = initialPrefill?.factors?.[rowIdx]
+      const prefillParams = prefillItem?.key === match.key ? prefillItem.params : undefined
       const seeded = seedParamDraft(match, prefillParams)
       const mergedDraft =
         Object.keys(row.paramDraft).length > 0 ? { ...seeded, ...row.paramDraft } : seeded
@@ -199,27 +200,30 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
   }, [rawRows, catalog, initialPrefill])
 
   const rowValidation = useMemo(() => {
-    const errors: Record<string, { weight?: boolean; params: ParamFieldErrors }> = {}
+    const errors: Record<string, { weight?: boolean; modeMismatch?: boolean; params: ParamFieldErrors }> = {}
     const parsedItems: FactorItemInput[] = []
     let ok = rows.length > 0
+    let hasModeMismatch = false
 
     for (const row of rows) {
       const info = catalog?.find((f) => f.key === row.key)
       const w = Number(row.weight)
       const weightInvalid = !Number.isFinite(w) || w === 0
+      const modeMismatch = Boolean(info && info.mode !== 'both' && info.mode !== mode)
       const parsed = info
         ? effectiveParams(info, row.paramDraft)
         : { ok: false as const, params: null, errors: {} as ParamFieldErrors }
       const broken = !info || info.errors.length > 0
-      errors[row.id] = { weight: weightInvalid, params: parsed.errors }
-      if (broken || weightInvalid || !parsed.ok) {
+      errors[row.id] = { weight: weightInvalid, modeMismatch, params: parsed.errors }
+      if (modeMismatch) hasModeMismatch = true
+      if (broken || weightInvalid || modeMismatch || !parsed.ok) {
         ok = false
       } else {
         parsedItems.push({ key: info.key, weight: w, params: parsed.params })
       }
     }
-    return { ok, errors, items: parsedItems }
-  }, [rows, catalog])
+    return { ok, hasModeMismatch, errors, items: parsedItems }
+  }, [rows, catalog, mode])
 
   const horizons = useMemo(() => parseHorizons(horizonsText), [horizonsText])
   const recommended = useMemo(() => {
@@ -237,6 +241,9 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
     return out
   }, [rows, catalog])
   const windowValid = start !== '' && end !== '' && start <= end
+  const csUniverseValid = mode !== 'cs' || universe.length >= 2
+  const effPreprocess: FactorPreprocess =
+    mode === 'ts' && (preprocess === 'rank' || preprocess === 'zscore') ? 'auto' : preprocess
   const rebalanceValid = Number.isInteger(rebalanceDays) && rebalanceDays >= 1 && rebalanceDays <= 60
   const quantilesValid = Number.isInteger(nQuantiles) && nQuantiles >= 2 && nQuantiles <= 10
   const volValid = Number.isInteger(volWindow) && volWindow >= 5 && volWindow <= 120
@@ -252,6 +259,7 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
     Boolean(catalog) &&
     rowValidation.ok &&
     universe.length > 0 &&
+    csUniverseValid &&
     windowValid &&
     horizons !== null &&
     rebalanceValid &&
@@ -262,6 +270,7 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
     tsThresholdValid
 
   const hasInlineBanner =
+    !csUniverseValid ||
     !windowValid ||
     horizons === null ||
     !rebalanceValid ||
@@ -275,27 +284,31 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
     ? t('jobs.running')
     : !catalog
       ? t('common.loading')
-      : !rowValidation.ok
-        ? t('factors.fixFactors')
-        : universe.length === 0
-          ? t('workspace.noProducts')
-          : !windowValid
-            ? t('common.windowInverted')
-            : horizons === null
-              ? t('factors.horizonsInvalid')
-              : !rebalanceValid
-                ? t('factors.rebalanceInvalid')
-                : !quantilesValid
-                  ? t('factors.quantilesInvalid')
-                  : !costValid
-                    ? t('factors.costInvalid')
-                    : !volValid
-                      ? t('factors.volInvalid')
-                      : !bufferValid
-                        ? t('factors.bufferInvalid')
-                        : !tsThresholdValid
-                          ? t('factors.tsThresholdInvalid')
-                          : null
+      : rowValidation.hasModeMismatch
+        ? t('factors.fixModeIncompatible')
+        : !rowValidation.ok
+          ? t('factors.fixFactors')
+          : universe.length === 0
+            ? t('workspace.noProducts')
+            : !csUniverseValid
+              ? t('factors.csMinSymbols')
+              : !windowValid
+                ? t('common.windowInverted')
+                : horizons === null
+                  ? t('factors.horizonsInvalid')
+                  : !rebalanceValid
+                    ? t('factors.rebalanceInvalid')
+                    : !quantilesValid
+                      ? t('factors.quantilesInvalid')
+                      : !costValid
+                        ? t('factors.costInvalid')
+                        : !volValid
+                          ? t('factors.volInvalid')
+                          : !bufferValid
+                            ? t('factors.bufferInvalid')
+                            : !tsThresholdValid
+                              ? t('factors.tsThresholdInvalid')
+                              : null
 
   const runEvaluation = async () => {
     if (!canRun || !horizons) return
@@ -309,7 +322,7 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
         end,
         roll_mode: rollMode,
         mode,
-        preprocess,
+        preprocess: effPreprocess,
         combine_method: combineMethod,
         horizons,
         rebalance_days: rebalanceDays,
@@ -365,6 +378,11 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
     const topPct = Math.max(0.05, Math.min(0.5, Number((1 / Math.max(2, q)).toFixed(2))))
     const rawThresh = cfg?.ts_threshold ?? tsThreshold
     const effTsThresh = effMode === 'ts' && Number.isFinite(rawThresh) ? Math.max(0, Math.min(2, rawThresh)) : 0
+    const rawBuf = cfg?.buffer ?? buffer
+    const effBuffer = Number.isFinite(rawBuf) ? Math.max(0, Math.min(0.5, rawBuf)) : 0
+    const rawPrep = cfg?.preprocess ?? effPreprocess
+    const safePrep: FactorPreprocess =
+      effMode === 'ts' && (rawPrep === 'rank' || rawPrep === 'zscore') ? 'auto' : rawPrep
     prefillBacktest({
       strategy: 'factor_portfolio',
       symbols: cfg?.symbols ?? [...universe],
@@ -374,20 +392,22 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
       params: {
         factor_spec: formatFactorSpec(items),
         mode: effMode,
-        preprocess: cfg?.preprocess ?? preprocess,
+        preprocess: safePrep,
         combine_method: cfg?.combine_method ?? combineMethod,
         rebalance_days: cfg?.rebalance_days ?? rebalanceDays,
         top_pct: topPct,
         ts_threshold: effTsThresh,
         weighting: cfg?.weighting ?? weighting,
         vol_window: cfg?.vol_window ?? volWindow,
-        turnover_buffer: Math.max(0.05, cfg?.buffer ?? buffer),
+        turnover_buffer: effBuffer,
       },
     })
   }
 
   const onAddRow = () => {
-    const runnable = (catalog ?? []).filter((f) => f.errors.length === 0)
+    const runnable = (catalog ?? []).filter(
+      (f) => f.errors.length === 0 && (f.mode === 'both' || f.mode === mode),
+    )
     if (runnable.length === 0 || rows.length >= 12) return
     const used = new Set(rows.map((r) => r.key))
     const pick = runnable.find((f) => !used.has(f.key)) ?? runnable[0]
@@ -395,6 +415,13 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
       ...rows,
       { id: makeRowId(), key: pick.key, weight: '1', paramDraft: seedParamDraft(pick, {}) },
     ])
+  }
+
+  const handleModeChange = (nextMode: FactorMode) => {
+    setMode(nextMode)
+    if (nextMode === 'ts' && (preprocess === 'rank' || preprocess === 'zscore')) {
+      setPreprocess('auto')
+    }
   }
 
   return (
@@ -407,13 +434,25 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
             rowErrors={rowValidation.errors}
             onAddRow={onAddRow}
             onRemoveRow={(id) => {
-              if (rows.length > 1) setRows(rows.filter((r) => r.id !== id))
+              if (rows.length > 1) {
+                const next = rows.filter((r) => r.id !== id)
+                // Reset surviving single-row weight to '1' so hiding the weight input
+                // can never strand an invalid/negative weight from composite editing.
+                setRows(next.length === 1 ? [{ ...next[0], weight: '1' }] : next)
+              }
             }}
             onChangeKey={(id, key) => {
               const info = catalog?.find((f) => f.key === key)
               setRows(
                 rows.map((r) =>
-                  r.id === id ? { ...r, key, paramDraft: info ? seedParamDraft(info, {}) : {} } : r,
+                  r.id === id
+                    ? {
+                        ...r,
+                        key,
+                        weight: rows.length === 1 ? '1' : r.weight,
+                        paramDraft: info ? seedParamDraft(info, {}) : {},
+                      }
+                    : r,
                 ),
               )
             }}
@@ -438,10 +477,10 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
             reloadingFactors={reloadFactors.isPending}
             canReloadFactors={!anyJobActive}
             mode={mode}
-            onModeChange={setMode}
+            onModeChange={handleModeChange}
             combineMethod={combineMethod}
             onCombineMethodChange={setCombineMethod}
-            preprocess={preprocess}
+            preprocess={effPreprocess}
             onPreprocessChange={setPreprocess}
             universe={universe}
             recommended={recommended}
@@ -483,6 +522,7 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
           />
 
           {error && <div className="hint-banner warning">{error}</div>}
+          {!csUniverseValid && <div className="hint-banner warning">{t('factors.csMinSymbols')}</div>}
           {!windowValid && <div className="hint-banner warning">{t('common.windowInverted')}</div>}
           {horizons === null && <div className="hint-banner warning">{t('factors.horizonsInvalid')}</div>}
           {!rebalanceValid && <div className="hint-banner warning">{t('factors.rebalanceInvalid')}</div>}
@@ -527,7 +567,7 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
             <button
               type="button"
               className="btn btn-icon"
-              disabled={!rowValidation.ok || universe.length === 0}
+              disabled={!rowValidation.ok || universe.length === 0 || !csUniverseValid}
               title={t('factors.sendToBacktestHint')}
               aria-label={t('factors.sendToBacktest')}
               onClick={() => sendToBacktest(rowValidation.items)}

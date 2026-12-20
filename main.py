@@ -519,19 +519,44 @@ def cmd_factor(args) -> dict:
     from web.serialize import jsonable
 
     symbols = require_products(args.symbols)
+    try:
+        start_d = datetime.date.fromisoformat(str(args.start).strip())
+        end_d = datetime.date.fromisoformat(str(args.end).strip())
+    except ValueError as e:
+        raise ValueError(f'Invalid --start/--end date (expected YYYY-MM-DD): {e}') from e
+    if start_d > end_d:
+        raise ValueError(f'--start {start_d.isoformat()} is after --end {end_d.isoformat()}')
+    if any(h < 1 or h > 120 for h in args.horizons):
+        raise ValueError(f'--horizons must contain integers in [1, 120], got {args.horizons!r}')
+
     raw_spec = ','.join(args.factors)
     items = parse_factor_spec(raw_spec)
 
-    # Apply --param overrides: `factor_key.param=val` or (single factor) `param=val`
+    # Apply --param overrides: `factor_key.param=val`, `factor_key#N.param=val` (1-based
+    # occurrence for repeated keys), or (single factor) `param=val`.
     for raw_p in args.param or []:
         name, val = parse_param_value(raw_p)
         if '.' in name:
             fkey, pname = name.split('.', 1)
+            occ_idx = None
+            if '#' in fkey:
+                base_key, idx_str = fkey.rsplit('#', 1)
+                if idx_str.isdigit() and int(idx_str) >= 1:
+                    fkey = base_key
+                    occ_idx = int(idx_str) - 1
             matched = [it for it in items if it['key'] == fkey]
             if not matched:
                 raise ValueError(f'Unknown factor prefix {fkey!r} in --param {raw_p!r}')
-            for it in matched:
-                it['params'][pname] = val
+            if occ_idx is not None:
+                if occ_idx >= len(matched):
+                    raise ValueError(
+                        f'Occurrence #{occ_idx + 1} out of range for factor {fkey!r} '
+                        f'(only {len(matched)} instance(s)) in --param {raw_p!r}'
+                    )
+                matched[occ_idx]['params'][pname] = val
+            else:
+                for it in matched:
+                    it['params'][pname] = val
         elif len(items) == 1:
             items[0]['params'][name] = val
         else:
@@ -651,6 +676,30 @@ def _ts_threshold_value(value: str) -> float:
     return thresh
 
 
+def _bounded_int(name: str, low: int, high: int):
+    def _parse(value: str) -> int:
+        try:
+            v = int(value)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f'{name} must be an integer, got {value!r}') from e
+        if not (low <= v <= high):
+            raise argparse.ArgumentTypeError(f'{name} must be in [{low}, {high}], got {value!r}')
+        return v
+    return _parse
+
+
+def _bounded_float(name: str, low: float, high: float):
+    def _parse(value: str) -> float:
+        try:
+            v = float(value)
+        except ValueError as e:
+            raise argparse.ArgumentTypeError(f'{name} must be a number, got {value!r}') from e
+        if not math.isfinite(v) or not (low <= v <= high):
+            raise argparse.ArgumentTypeError(f'{name} must be in [{low}, {high}], got {value!r}')
+        return v
+    return _parse
+
+
 def _add_data_args(p) -> None:
     p.add_argument('--symbols', nargs='+', default=list(DEFAULT_SYMBOLS),
                     help=f'Products to load (default: {" ".join(DEFAULT_SYMBOLS)}; '
@@ -741,12 +790,17 @@ def _parse_args(argv=None) -> argparse.Namespace:
                     help='Multi-factor combination method')
     p.add_argument('--horizons', nargs='+', type=int, default=[1, 5, 10, 20],
                     help='Forward return horizons in trading days (default: 1 5 10 20)')
-    p.add_argument('--rebalance', type=int, default=5, help='Rebalance period in trading days (default: 5)')
-    p.add_argument('--quantiles', type=int, default=5, help='Number of quantile buckets (default: 5)')
+    p.add_argument('--rebalance', type=_bounded_int('rebalance', 1, 60), default=5,
+                    help='Rebalance period in trading days [1, 60] (default: 5)')
+    p.add_argument('--quantiles', type=_bounded_int('quantiles', 2, 10), default=5,
+                    help='Number of quantile buckets [2, 10] (default: 5)')
     p.add_argument('--weighting', choices=('inv_vol', 'equal'), default='inv_vol')
-    p.add_argument('--vol-window', type=int, default=20, help='EWMA volatility span (default: 20)')
-    p.add_argument('--cost-bps', type=float, default=2.0, help='One-way transaction cost estimate in bps (default: 2.0)')
-    p.add_argument('--buffer', type=float, default=0.0, help='Turnover hysteresis buffer in [0, 0.5] (default: 0)')
+    p.add_argument('--vol-window', type=_bounded_int('vol-window', 2, 252), default=20,
+                    help='EWMA volatility span [2, 252] (default: 20)')
+    p.add_argument('--cost-bps', type=_bounded_float('cost-bps', 0.0, 100.0), default=2.0,
+                    help='One-way transaction cost estimate in bps [0, 100] (default: 2.0)')
+    p.add_argument('--buffer', type=_bounded_float('buffer', 0.0, 0.5), default=0.0,
+                    help='Turnover hysteresis buffer in [0, 0.5] (default: 0)')
     p.add_argument('--ts-threshold', type=_ts_threshold_value, default=0.0,
                     help='TS neutral/flat deadzone in [0, 2]: |signal| <= threshold stays flat (default: 0)')
     p.add_argument('--param', action='append', metavar='[FACTOR.]NAME=VALUE',

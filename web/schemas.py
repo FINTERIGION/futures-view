@@ -181,6 +181,10 @@ class FactorEvaluateRequest(BaseModel):
     def _window_in_order(self):
         if self.start > self.end:
             raise ValueError(f'start {self.start} is after end {self.end}')
+        if self.mode == 'ts' and self.preprocess in ('rank', 'zscore'):
+            raise ValueError(
+                f"Cross-sectional preprocess {self.preprocess!r} cannot be used in time-series ('ts') mode"
+            )
         return self
 
 

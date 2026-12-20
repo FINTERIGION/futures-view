@@ -9,7 +9,7 @@ Factors subclass `factors.base.Factor`, compute strictly causal `(n_symbols, n_b
 - **Built-in CTA factors**:
   - `vol_adj_momentum`: volatility-adjusted roll-free momentum (`both`)
   - `term_structure_carry`: annualized near-vs-far log carry (`both`)
-  - `basis_momentum`: trailing change in smoothed carry (`both`)
+  - `basis_momentum`: roll-free trailing near-vs-far excess return (`both`)
   - `oi_inflow`: signed/unsigned log OI expansion (`both`)
   - `vol_compression`: short-vs-medium ATR compression (`cs`)
   - `return_skewness`: negative rolling return skewness (`both`)

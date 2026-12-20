@@ -635,7 +635,12 @@ export function FactorResults({
             )}
             {report.component_stats.length > 0 && (
               <Card title={t('factors.componentComparison')}>
-                <Table columns={compCols} rows={report.component_stats} rowKey={(r) => r.key} maxHeight={260} />
+                <Table
+                  columns={compCols}
+                  rows={report.component_stats}
+                  rowKey={(r) => r.id ?? `${r.key}:${JSON.stringify(r.params)}:${r.weight}`}
+                  maxHeight={260}
+                />
               </Card>
             )}
             {report.library_corr && report.library_corr.length > 0 && (

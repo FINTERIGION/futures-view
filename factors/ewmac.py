@@ -57,7 +57,9 @@ class Ewmac(Factor):
         if slow > 1 and out.shape[1] > 0:
             for si in range(out.shape[0]):
                 valid_idx = np.where(np.isfinite(close[si]))[0]
-                if len(valid_idx) > 0:
-                    cut = valid_idx[min(len(valid_idx) - 1, slow - 1)]
+                if len(valid_idx) < slow:
+                    out[si, :] = np.nan
+                else:
+                    cut = valid_idx[slow - 1]
                     out[si, :cut] = np.nan
         return out

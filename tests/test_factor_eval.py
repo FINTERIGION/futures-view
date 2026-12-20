@@ -272,3 +272,120 @@ def test_ts_evaluation_with_ts_threshold_deadzone_and_all_flat_edge_case():
             mode='ts',
             ts_threshold=-0.1,
         )
+
+
+def test_open_to_open_preserves_dark_bar_gap_return():
+    """A contract dark on bar 1 must preserve the full open[0] -> open[2] move without dropping the gap."""
+    c = {
+        0: (100.0, 103.0, 99.0, 102.0, 102.0, 1000.0, 500.0),
+        2: (108.0, 111.0, 107.0, 110.0, 110.0, 1000.0, 500.0),
+        3: (110.0, 112.0, 109.0, 110.0, 110.0, 1000.0, 500.0),
+    }
+    panel = build_panel('SA', 4, contracts={'SA2505': c}, contract_by_bar=['SA2505', '', 'SA2505', 'SA2505'])
+    r_oo = compute_open_to_open_returns(build_market({'SA': panel}, 4))[0]
+    assert r_oo[0] == pytest.approx(108.0 / 100.0 - 1.0)
+    assert np.isnan(r_oo[1])
+    assert r_oo[2] == pytest.approx(110.0 / 108.0 - 1.0)
+    assert np.isnan(r_oo[3])
+    comp = float(np.prod(1.0 + np.where(np.isfinite(r_oo[:3]), r_oo[:3], 0.0)) - 1.0)
+    assert comp == pytest.approx(110.0 / 100.0 - 1.0)
+
+
+def test_final_bar_is_nan_and_rebalance_flattens_when_empty():
+    from core.factor_eval import _simulate_cs_quantiles, _simulate_ts_portfolio
+
+    market = _monotonic_trend_market(60)
+    r_oo = compute_open_to_open_returns(market)
+    vol_mat = np.full((6, 60), 0.01, dtype='float64')
+    sig = np.tile(np.array([3.0, 2.0, 1.0, -1.0, -2.0, -3.0])[:, None], (1, 60))
+
+    sim_cs = _simulate_cs_quantiles(
+        sig, r_oo, vol_mat, n_quantiles=3, rebalance_days=1, weighting='equal', min_cs=4, cost_bps=10.0,
+    )
+    sim_ts = _simulate_ts_portfolio(
+        sig, r_oo, vol_mat, rebalance_days=1, weighting='equal', cost_bps=10.0, buffer=0.0,
+    )
+    # Final bar (n_bars - 1) has no next OPEN so gross/net must stay NaN (not 0.0 minus cost).
+    assert np.isnan(sim_cs['ls_gross'][-1])
+    assert np.isnan(sim_cs['ls_net'][-1])
+    assert np.isnan(sim_ts['gross'][-1])
+    assert np.isnan(sim_ts['net'][-1])
+
+    # Single-symbol vs multi-symbol TS must both flatten to 0.0 when signal turns NaN on rebalance day.
+    sig1 = np.ones((1, 40), dtype='float64')
+    sig1[0, 20:] = np.nan
+    s1 = _simulate_ts_portfolio(sig1, r_oo[:1], vol_mat[:1], rebalance_days=1, weighting='equal', cost_bps=0.0, buffer=0.0)
+    sig2 = np.ones((2, 40), dtype='float64')
+    sig2[0, 20:] = np.nan
+    s2 = _simulate_ts_portfolio(sig2, r_oo[:2], vol_mat[:2], rebalance_days=1, weighting='equal', cost_bps=0.0, buffer=0.0)
+    assert s1['weights'][0, 25] == pytest.approx(0.0)
+    assert s2['weights'][0, 25] == pytest.approx(0.0)
+    # Standalone per-symbol series in TS is invariant to the number of other symbols in the run.
+    np.testing.assert_allclose(s1['sym_net'][0], s2['sym_net'][0], equal_nan=True)
+
+
+def test_ts_component_icir_redundancy_and_duplicate_keys():
+    from core.factor_eval import check_library_redundancy
+    from core.factor_ops import preprocess_factor
+    from factors.base import FactorContext
+
+    market = _monotonic_trend_market(160)
+    # Same factor with two distinct param sets must get unique corr_matrix keys & component ids.
+    out = run_factor_evaluation(
+        market,
+        [
+            {'key': 'ewmac', 'weight': 1.0, 'params': {'fast': 5, 'slow': 20, 'vol_window': 10}},
+            {'key': 'ewmac', 'weight': 1.0, 'params': {'fast': 10, 'slow': 40, 'vol_window': 10}},
+        ],
+        mode='ts',
+        horizons=(1, 5),
+        rebalance_days=5,
+        check_library_corr=True,
+    )
+    report = out['report']
+    keys = report['corr_matrix']['keys']
+    assert len(set(keys)) == 2
+    ids = [c['id'] for c in report['component_stats']]
+    assert ids == keys
+    # TS component rank_icir must be daily-edge IR, not a copy of annualized Sharpe.
+    for comp in report['component_stats']:
+        assert comp['rank_icir'] is not None and comp['sharpe_ratio'] is not None
+        assert comp['rank_icir'] != pytest.approx(comp['sharpe_ratio'])
+    # Mode-incompatible CS-only factor (vol_compression) must not appear in TS redundancy check.
+    lib_keys = {r['key'] for r in (report['library_corr'] or [])}
+    assert 'vol_compression' not in lib_keys
+
+    # Self-redundancy under rolling ts_rank must detect exact 1.0 correlation.
+    ctx = FactorContext(market)
+    raw = ctx.factor('vol_adj_momentum')
+    sig = preprocess_factor(raw, mode='ts', method='ts_rank', ts_window=60)
+    rows = check_library_redundancy(ctx, sig, exclude_keys=(), mode='ts', preprocess='ts_rank', ts_window=60)
+    self_row = next(r for r in rows if r['key'] == 'vol_adj_momentum')
+    assert self_row['signal_corr'] == pytest.approx(1.0, abs=1e-9)
+    assert self_row['redundant'] is True
+
+
+def test_newey_west_preserves_calendar_spacing_across_nan_gaps():
+    arr = np.full(100, np.nan, dtype='float64')
+    for k in range(0, 100, 10):
+        arr[k] = 1.5 if (k // 10) % 2 == 0 else -0.5
+    # With 10-bar spacing between non-NaN points, lag-1 autocovariance is identically zero.
+    assert newey_west_tstat(arr, max_lag=1) == pytest.approx(newey_west_tstat(arr, max_lag=0), rel=1e-12)
+
+
+def test_factor_evaluation_input_and_mode_guards():
+    market = _monotonic_trend_market(120)
+    with pytest.raises(ValueError, match='cost_bps'):
+        run_factor_evaluation(market, [{'key': 'ewmac', 'weight': 1.0}], mode='ts', cost_bps=-5.0)
+    with pytest.raises(ValueError, match='rebalance_days'):
+        run_factor_evaluation(market, [{'key': 'ewmac', 'weight': 1.0}], mode='ts', rebalance_days=0)
+    with pytest.raises(ValueError, match='buffer'):
+        run_factor_evaluation(market, [{'key': 'ewmac', 'weight': 1.0}], mode='ts', buffer=0.8)
+    with pytest.raises(ValueError, match='mode'):
+        run_factor_evaluation(market, [{'key': 'vol_compression', 'weight': 1.0}], mode='ts')
+    with pytest.raises(ValueError, match='Cross-sectional preprocess'):
+        run_factor_evaluation(market, [{'key': 'ewmac', 'weight': 1.0}], mode='ts', preprocess='rank')
+
+    single = build_market({'SA': market.products['SA']}, market.n_bars, start='2024-01-01')
+    with pytest.raises(ValueError, match='at least 2 symbols'):
+        run_factor_evaluation(single, [{'key': 'ewmac', 'weight': 1.0}], mode='cs')

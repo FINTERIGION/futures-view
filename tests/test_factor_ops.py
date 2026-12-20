@@ -91,6 +91,36 @@ def test_preprocess_factor_modes():
 
     with pytest.raises(ValueError, match='Unsupported preprocess'):
         preprocess_factor(mat, mode='cs', method='bogus')
+    with pytest.raises(ValueError, match='Cross-sectional preprocess'):
+        preprocess_factor(mat, mode='ts', method='rank')
+    with pytest.raises(ValueError, match='Cross-sectional preprocess'):
+        preprocess_factor(mat, mode='ts', method='zscore')
+
+
+def test_ts_skew_honors_min_periods_warmup_and_causality():
+    rng = np.random.default_rng(123)
+    rets = rng.normal(0.0, 0.02, (2, 50))
+    # Window exceeds series length (60 > 50), but min_periods=15 should emit bars 14..49.
+    sk = ts_skew(rets, window=60, min_periods=15)
+    assert np.all(np.isnan(sk[:, :14]))
+    assert np.all(np.isfinite(sk[:, 14:]))
+    _assert_causal(lambda m: ts_skew(m, window=60, min_periods=15), rets, cut=30)
+
+
+def test_ts_returns_bridges_internal_dark_bar_causally():
+    prices = np.array([[100.0, 102.0, np.nan, 110.0, 112.0]], dtype='float64')
+    r1 = ts_returns(prices, 1, log=True)
+    assert np.isnan(r1[0, 0])
+    assert r1[0, 1] == pytest.approx(np.log(102.0 / 100.0))
+    assert np.isnan(r1[0, 2])
+    # Recovery bar captures full move from last valid print (102 -> 110) without dropping it.
+    assert r1[0, 3] == pytest.approx(np.log(110.0 / 102.0))
+    assert r1[0, 4] == pytest.approx(np.log(112.0 / 110.0))
+    # Leading unlisted NaNs stay NaN until after listing + periods.
+    listed_late = np.array([[np.nan, np.nan, 100.0, 105.0]], dtype='float64')
+    r_late = ts_returns(listed_late, 1, log=True)
+    assert np.all(np.isnan(r_late[0, :3]))
+    assert r_late[0, 3] == pytest.approx(np.log(105.0 / 100.0))
 
 
 def test_ts_forecast_scale_preserves_neutral_zero_zone_without_diluting_scale():

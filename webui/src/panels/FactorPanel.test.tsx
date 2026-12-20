@@ -43,6 +43,25 @@ const mockCatalog: FactorInfo[] = [
     recommended_symbols: [],
     errors: [],
   },
+  {
+    key: 'vol_compression',
+    label: 'Vol Compression',
+    category: 'volatility',
+    mode: 'cs' as const,
+    direction: 1,
+    class_name: 'VolCompressionFactor',
+    module: 'factors.vol_compression',
+    file: '',
+    docstring: '',
+    params: { fast: 10, slow: 60 },
+    space: {
+      fast: { kind: 'int' as const, low: 5, high: 40, step: 1, log: false },
+      slow: { kind: 'int' as const, low: 20, high: 180, step: 1, log: false },
+    },
+    space_error: null,
+    recommended_symbols: [],
+    errors: [],
+  },
 ]
 
 describe('FactorPanel', () => {
@@ -52,6 +71,7 @@ describe('FactorPanel', () => {
   })
 
   it('loads catalog, adds a second factor, and submits composite evaluation', async () => {
+    localStorage.setItem('ft.universe', JSON.stringify(['SA', 'FG']))
     vi.spyOn(factorsApi, 'list').mockResolvedValue(mockCatalog)
     const evalSpy = vi.spyOn(factorsApi, 'evaluate').mockResolvedValue({ job_id: 'j1', run_id: 'r1' })
     vi.spyOn(runsApi, 'get').mockResolvedValue({
@@ -59,7 +79,7 @@ describe('FactorPanel', () => {
       kind: 'factor',
       created_at: 1700000000,
       strategy: 'vol_adj_momentum+term_structure_carry',
-      symbols: ['SA'],
+      symbols: ['SA', 'FG'],
       start: '2020-01-01',
       end: '2026-12-31',
       cash: null,
@@ -100,6 +120,76 @@ describe('FactorPanel', () => {
     // Shared date range & factor draft rows persist to localStorage across tab switches
     expect(JSON.parse(localStorage.getItem('ft.factorRows') ?? '[]')).toHaveLength(2)
     expect(localStorage.getItem('ft.start')).not.toBeNull()
+  })
+
+  it('guards CS 1-symbol runs, prevents hidden-weight lockout, enforces mode/preprocess compatibility, and preserves duplicate-key prefill params', async () => {
+    vi.spyOn(factorsApi, 'list').mockResolvedValue(mockCatalog)
+
+    // 1. CS mode with only 1 symbol in universe must disable run & show warning banner
+    const { unmount } = renderWorkspace(<FactorPanel />)
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /evaluate factor|运行因子分析/i })).toBeDisabled()
+    })
+    expect(screen.getByText(/at least 2 symbols|至少需要选择 2 个品种/i)).toBeInTheDocument()
+    unmount()
+
+    // 2. Hidden weight lockout fix: set row 1 weight to "0", delete row 2 -> weight resets to "1" and run works
+    localStorage.clear()
+    localStorage.setItem('ft.universe', JSON.stringify(['SA', 'FG']))
+    const { unmount: unmount2 } = renderWorkspace(<FactorPanel />)
+    const addBtn = screen.getByRole('button', { name: /add|添加/i })
+    await waitFor(() => expect(addBtn).not.toBeDisabled())
+    fireEvent.click(addBtn)
+    const weightInputs = await screen.findAllByLabelText(/^(weight|权重)$/i)
+    fireEvent.change(weightInputs[0], { target: { value: '0' } })
+    const deleteBtns = screen.getAllByRole('button', { name: /delete|删除/i })
+    fireEvent.click(deleteBtns[1])
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /evaluate factor|运行因子分析/i })).not.toBeDisabled()
+    })
+    expect(JSON.parse(localStorage.getItem('ft.factorRows') ?? '[]')[0].weight).toBe('1')
+    unmount2()
+
+    // 3. Mode incompatibility: CS-only factor (vol_compression) disables run in TS mode;
+    //    switching CS (preprocess='rank') -> TS resets preprocess to 'auto'.
+    localStorage.clear()
+    localStorage.setItem('ft.universe', JSON.stringify(['SA', 'FG']))
+    localStorage.setItem('ft.factorPreprocess', JSON.stringify('rank'))
+    const { unmount: unmount3 } = renderWorkspace(
+      <FactorPanel prefill={{ factors: [{ key: 'vol_compression', weight: 1, params: {} }], mode: 'cs' }} />,
+    )
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /evaluate factor|运行因子分析/i })).not.toBeDisabled()
+    })
+    fireEvent.click(screen.getByRole('button', { name: /time-series|时序/i }))
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /evaluate factor|运行因子分析/i })).toBeDisabled()
+    })
+    expect(screen.getByText(/only supports cs|仅支持 cs/i)).toBeInTheDocument()
+    expect(JSON.parse(localStorage.getItem('ft.factorPreprocess') ?? '""')).toBe('auto')
+    unmount3()
+
+    // 4. Duplicate factor keys with distinct params in prefill must not overwrite row 2 with row 1's params
+    localStorage.clear()
+    localStorage.setItem('ft.universe', JSON.stringify(['SA', 'FG']))
+    const evalSpy = vi.spyOn(factorsApi, 'evaluate').mockResolvedValue({ job_id: 'j3', run_id: 'r3' })
+    renderWorkspace(
+      <FactorPanel
+        prefill={{
+          factors: [
+            { key: 'vol_adj_momentum', weight: 1, params: { lookback: 20 } },
+            { key: 'vol_adj_momentum', weight: 1, params: {} },
+          ],
+          mode: 'cs',
+        }}
+      />,
+    )
+    const runBtn = screen.getByRole('button', { name: /evaluate factor|运行因子分析/i })
+    await waitFor(() => expect(runBtn).not.toBeDisabled())
+    fireEvent.click(runBtn)
+    await waitFor(() => expect(evalSpy).toHaveBeenCalledTimes(1))
+    expect(evalSpy.mock.calls[0][0].factors[0].params).toEqual({ lookback: 20 })
+    expect(evalSpy.mock.calls[0][0].factors[1].params).toEqual({ lookback: 60 })
   })
 
   it('renders unified KPI stack, primary chart switcher with drawdown toggle, and symbol chart actions', () => {

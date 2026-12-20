@@ -8,7 +8,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from core.factor_eval import run_factor_evaluation
-from core.params import resolve_space, spec_to_json, validated_overrides
+from core.params import check_constraints, resolve_space, spec_to_json, validated_overrides
 from core.registry import reload_package
 from datafeed.products import PRODUCTS, normalize_symbol, require_products
 from factors import Factor, discover_factors, load_registered_factor
@@ -149,10 +149,24 @@ def start_factor_evaluation(body: FactorEvaluateRequest):
     """Validate and submit a background vectorized factor evaluation job."""
     try:
         symbols = require_products(body.symbols)
+        if body.mode == 'cs' and len(symbols) < 2:
+            raise ValueError('Cross-sectional (cs) evaluation requires at least 2 symbols')
         validated_items: list[dict] = []
         for item in body.factors:
             cls = load_registered_factor(item.key)
+            decl_errs = describe_errors(cls)
+            if decl_errs:
+                raise ValueError('; '.join(decl_errs))
+            fac_mode = getattr(cls, 'mode', 'both')
+            if fac_mode not in ('both', body.mode):
+                raise ValueError(
+                    f"Factor {item.key!r} declares mode={fac_mode!r} and cannot be run in {body.mode!r} mode"
+                )
             clean_params = validated_overrides(cls, item.params) if item.params else {}
+            if not clean_params:
+                merged = dict(getattr(cls, 'params', {}) or {})
+                if not check_constraints(cls, merged):
+                    raise ValueError(f'{cls.__name__}: default params violate declared constraints')
             validated_items.append({
                 'key': item.key,
                 'weight': float(item.weight),

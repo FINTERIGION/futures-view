@@ -82,7 +82,12 @@ def load_registered_factor(name: str) -> type:
 
 
 def load_factor(spec: str) -> type:
-    """Resolve ``spec`` (short name or CLI ``'module.path:ClassName'``) to a Factor class."""
+    """Resolve ``spec`` (short name or direct Python ``'module.path:ClassName'``) to a Factor class.
+
+    HTTP endpoints and :func:`validate_factor_spec` intentionally call
+    :func:`load_registered_factor` instead so untrusted specs cannot import
+    arbitrary modules.
+    """
     if ':' in spec:
         module_name, class_name = spec.split(':', 1)
         module = importlib.import_module(module_name)
@@ -183,7 +188,9 @@ def format_factor_spec(items: list[dict[str, Any]]) -> str:
 
 
 def validate_factor_spec(raw: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Parse and strictly validate every factor key & param against registered factors."""
+    """Parse and strictly validate every factor key, declaration, & param against registered factors."""
+    from .base import describe_errors
+
     items = parse_factor_spec(raw)
     validated: list[dict[str, Any]] = []
     for item in items:
@@ -191,6 +198,9 @@ def validate_factor_spec(raw: str | list[dict[str, Any]]) -> list[dict[str, Any]
             cls = load_registered_factor(item['key'])
         except KeyError as e:
             raise ValueError(e.args[0]) from e
+        decl_errs = describe_errors(cls)
+        if decl_errs:
+            raise ValueError('; '.join(decl_errs))
         params = validated_overrides(cls, item['params']) if item['params'] else {}
         validated.append({
             'key': item['key'],

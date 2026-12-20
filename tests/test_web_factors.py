@@ -92,6 +92,37 @@ def test_factor_evaluate_validation_errors(api_client: TestClient):
     })
     assert r3.status_code == 422
 
+    # CS mode with 1 symbol -> 422
+    r4 = api_client.post('/api/factors/evaluate', json={
+        'factors': [{'key': 'ewmac', 'weight': 1.0}],
+        'symbols': ['SA'],
+        'start': '2024-01-01',
+        'end': '2024-06-01',
+        'mode': 'cs',
+    })
+    assert r4.status_code == 422
+
+    # Mode-incompatible factor (vol_compression is CS-only) in TS mode -> 422
+    r5 = api_client.post('/api/factors/evaluate', json={
+        'factors': [{'key': 'vol_compression', 'weight': 1.0}],
+        'symbols': ['SA', 'FG'],
+        'start': '2024-01-01',
+        'end': '2024-06-01',
+        'mode': 'ts',
+    })
+    assert r5.status_code == 422
+
+    # Cross-sectional preprocess in TS mode -> 422
+    r6 = api_client.post('/api/factors/evaluate', json={
+        'factors': [{'key': 'ewmac', 'weight': 1.0}],
+        'symbols': ['SA', 'FG'],
+        'start': '2024-01-01',
+        'end': '2024-06-01',
+        'mode': 'ts',
+        'preprocess': 'rank',
+    })
+    assert r6.status_code == 422
+
 
 def test_factor_evaluate_end_to_end_and_runs_endpoints(api_client: TestClient):
     market = _monotonic_trend_market(140)

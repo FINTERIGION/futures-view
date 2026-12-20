@@ -30,7 +30,7 @@ from core.factor_ops import (
 from core.market import MarketData
 from core.params import validated_overrides
 from factors import discover_factors, load_registered_factor, parse_factor_spec
-from factors.base import FactorContext, evaluate_factor_matrix
+from factors.base import FactorContext, describe_errors, evaluate_factor_matrix
 
 __all__ = [
     'DEFAULT_HORIZONS',
@@ -90,12 +90,20 @@ def compute_open_to_open_returns(market: MarketData) -> np.ndarray:
             if not (math.isfinite(open_k) and open_k > 0.0):
                 continue
             # Prefer exact next-bar open on the SAME physical contract.
-            if pos + 1 < len(cs.live_bars) and cs.live_bars[pos + 1] == k + 1:
+            if pos + 1 < len(cs.live_bars):
+                next_bar = int(cs.live_bars[pos + 1])
                 next_open = float(cs.ohlcv[pos + 1, 0])
                 if math.isfinite(next_open) and next_open > 0.0:
-                    r_oo[si, k] = next_open / open_k - 1.0
-                    continue
-            # Fallback if contract went dark or expired before k + 1.
+                    if next_bar == k + 1:
+                        r_oo[si, k] = next_open / open_k - 1.0
+                        continue
+                    # Product was dark on intermediate union-calendar bar(s) before
+                    # resuming on the same physical contract: preserve the full
+                    # open-to-open move across the gap without double-counting.
+                    if next_bar > k + 1 and all(not cbb[j] for j in range(k + 1, next_bar)):
+                        r_oo[si, k] = next_open / open_k - 1.0
+                        continue
+            # Fallback if contract went dark/expired while another leg took over.
             settle_k = float(cs.ohlcv[pos, 4])
             if not (math.isfinite(settle_k) and settle_k > 0.0):
                 settle_k = float(cs.ohlcv[pos, 3])
@@ -171,18 +179,23 @@ def spearman_1d(a: np.ndarray, b: np.ndarray, *, min_obs: int = 3) -> float:
 
 
 def newey_west_tstat(series: np.ndarray, max_lag: int = 0) -> float:
-    """Autocorrelation-consistent Newey-West t-statistic (Bartlett kernel)."""
+    """Autocorrelation-consistent Newey-West t-statistic (Bartlett kernel).
+
+    Preserves original calendar index spacing when computing lag-``l``
+    autocovariances so internal ``NaN`` gaps (e.g. flat/neutral days) are never
+    stitched into spurious lag-1 pairs.
+    """
     arr = np.asarray(series, dtype='float64')
-    x = arr[np.isfinite(arr)]
-    n = len(x)
+    valid = np.isfinite(arr)
+    n = int(valid.sum())
     if n < 3:
         return math.nan
-    mu = float(np.mean(x))
-    e = x - mu
+    mu = float(np.mean(arr[valid]))
+    e = np.where(valid, arr - mu, 0.0)
     gamma0 = float(np.dot(e, e) / n)
     if gamma0 <= 1e-18:
         return math.nan
-    lag = min(max(0, int(max_lag)), n - 2)
+    lag = min(max(0, int(max_lag)), len(arr) - 1, n - 2)
     lrv = gamma0
     for l in range(1, lag + 1):
         w = 1.0 - float(l) / float(lag + 1)
@@ -204,7 +217,12 @@ def _bars_per_year(dates: np.ndarray) -> float:
     return float(min(365.0, max(100.0, bpy)))
 
 
-def _curve_metrics(daily_ret: np.ndarray, bpy: float) -> dict[str, Optional[float]]:
+def _curve_metrics(
+    daily_ret: np.ndarray,
+    bpy: float,
+    *,
+    span_bars: Optional[int] = None,
+) -> dict[str, Optional[float]]:
     """Compute excess-return CTA metrics (rf=0) for a daily simple return array."""
     r = np.asarray(daily_ret, dtype='float64')
     finite = np.isfinite(r)
@@ -224,8 +242,12 @@ def _curve_metrics(daily_ret: np.ndarray, bpy: float) -> dict[str, Optional[floa
     clipped = np.clip(active, -0.999999, None)
     eq = np.cumprod(1.0 + clipped)
     total_ret = float(eq[-1] - 1.0)
-    years = n / bpy if bpy > 0 else 1.0
-    ann_ret = float(eq[-1] ** (1.0 / years) - 1.0) if (years > 0 and eq[-1] > 0) else -1.0
+    eff_bars = max(n, int(span_bars)) if span_bars is not None else n
+    years = eff_bars / bpy if bpy > 0 else 1.0
+    if eff_bars < 20:
+        ann_ret = total_ret
+    else:
+        ann_ret = float(eq[-1] ** (1.0 / years) - 1.0) if (years > 0 and eq[-1] > 0) else -1.0
 
     std = float(np.std(active, ddof=1)) if n > 1 else 0.0
     ann_vol = std * math.sqrt(bpy)
@@ -375,6 +397,38 @@ def _orthogonalize_ts(mats: list[np.ndarray], min_obs: int = 30) -> list[np.ndar
     return out
 
 
+def _component_display_identities(components: list[dict[str, Any]]) -> None:
+    """Assign unique ``id`` / ``display_label`` on components when a key repeats."""
+    counts: dict[str, int] = {}
+    for comp in components:
+        counts[comp['key']] = counts.get(comp['key'], 0) + 1
+    seen_ids: set[str] = set()
+    occ: dict[str, int] = {}
+    for comp in components:
+        key = comp['key']
+        base_label = comp['label']
+        if counts[key] == 1:
+            comp['id'] = key
+            comp['display_label'] = base_label
+            seen_ids.add(key)
+            continue
+        occ[key] = occ.get(key, 0) + 1
+        params = comp.get('params') or {}
+        if params:
+            summary = ','.join(f'{k}={params[k]}' for k in sorted(params))
+            cand_id = f'{key}({summary})'
+            cand_label = f'{base_label} ({summary})'
+        else:
+            cand_id = f'{key}#{occ[key]}'
+            cand_label = f'{base_label} #{occ[key]}'
+        if cand_id in seen_ids:
+            cand_id = f'{cand_id}#{occ[key]}'
+            cand_label = f'{cand_label} #{occ[key]}'
+        seen_ids.add(cand_id)
+        comp['id'] = cand_id
+        comp['display_label'] = cand_label
+
+
 def synthesize_factors(
     ctx: FactorContext,
     factor_items: Sequence[dict[str, Any]],
@@ -390,10 +444,12 @@ def synthesize_factors(
 ) -> dict[str, Any]:
     """Compute individual factor matrices and synthesize them into one composite matrix.
 
-    Returns ``{'raw_composite', 'signal', 'components': [{key, weight, params, raw, norm}]}``.
+    Returns ``{'raw_composite', 'signal', 'components': [{id, key, weight, params, raw, norm}]}``.
     """
     if not factor_items:
         raise ValueError('At least one factor item is required')
+    if mode not in ('cs', 'ts'):
+        raise ValueError(f"mode must be 'cs' or 'ts', got {mode!r}")
 
     components: list[dict[str, Any]] = []
     for item in factor_items:
@@ -401,6 +457,14 @@ def synthesize_factors(
         weight = float(item.get('weight', 1.0))
         params = dict(item.get('params') or {})
         cls = load_registered_factor(key)
+        decl_errs = describe_errors(cls)
+        if decl_errs:
+            raise ValueError('; '.join(decl_errs))
+        fac_mode = getattr(cls, 'mode', 'both')
+        if fac_mode not in ('both', mode):
+            raise ValueError(
+                f"Factor {key!r} declares mode={fac_mode!r} and cannot be run in {mode!r} mode"
+            )
         clean_params = validated_overrides(cls, params) if params else {}
         raw = evaluate_factor_matrix(cls, ctx, clean_params)
         norm = preprocess_factor(raw, mode=mode, method=preprocess, ts_window=ts_window)
@@ -412,6 +476,7 @@ def synthesize_factors(
             'raw': raw,
             'norm': norm,
         })
+    _component_display_identities(components)
 
     if len(components) == 1:
         w0 = components[0]['weight']
@@ -583,8 +648,11 @@ def check_library_redundancy(
     fwd_ret: Optional[np.ndarray] = None,
     min_cs: int = 3,
     threshold: float = REDUNDANCY_THRESHOLD,
+    preprocess: str = 'auto',
+    ts_window: int = 60,
+    ts_threshold: float = 0.0,
 ) -> list[dict[str, Any]]:
-    """Compare ``target_mat`` against every registered healthy factor in ``factors/``."""
+    """Compare ``target_mat`` against every registered healthy compatible factor in ``factors/``."""
     excluded = set(exclude_keys)
     registry = discover_factors(errors={})
     target_ic = None
@@ -602,18 +670,25 @@ def check_library_redundancy(
     for key, cls in sorted(registry.items()):
         if key in excluded or key == 'my_factor':
             continue
+        if describe_errors(cls):
+            continue
+        if getattr(cls, 'mode', 'both') not in ('both', mode):
+            continue
         try:
             other_raw = ctx.factor(key)
+            other_sig = preprocess_factor(other_raw, mode=mode, method=preprocess, ts_window=ts_window)
+            if mode == 'ts' and ts_threshold > 0.0:
+                other_sig = _apply_ts_threshold(other_sig, ts_threshold)
         except Exception as exc:  # noqa: BLE001
             logger.debug('Library corr skipped %s: %s', key, exc)
             continue
-        sig_corr = _pairwise_signal_corr(target_mat, other_raw, mode=mode, min_cs=min_cs)
+        sig_corr = _pairwise_signal_corr(target_mat, other_sig, mode=mode, min_cs=min_cs)
         ic_corr = math.nan
         if target_ic is not None and fwd_ret is not None:
             if mode == 'cs':
-                other_ic = _cs_rank_ic_series(other_raw, fwd_ret, min_cs=min_cs)
+                other_ic = _cs_rank_ic_series(other_sig, fwd_ret, min_cs=min_cs)
             else:
-                p2 = other_raw * fwd_ret
+                p2 = other_sig * fwd_ret
                 c2 = np.isfinite(p2).sum(axis=0)
                 other_ic = np.where(c2 > 0, np.where(np.isfinite(p2), p2, 0.0).sum(axis=0) / np.maximum(c2, 1), np.nan)
             ic_corr = pearson_1d(target_ic, other_ic, min_obs=10)
@@ -654,6 +729,7 @@ def _simulate_cs_quantiles(
 
     cur_q = np.zeros((n_quantiles, n_syms), dtype='float64')
     cur_ls = np.zeros(n_syms, dtype='float64')
+    portfolio_started = False
     next_reb = -1
     cost_rate = float(cost_bps) * 1e-4
 
@@ -667,7 +743,8 @@ def _simulate_cs_quantiles(
     sym_short_bars = np.zeros(n_syms, dtype='int64')
     sym_active_bars = np.zeros(n_syms, dtype='int64')
 
-    for t in range(n_bars - 1):
+    # Stop at t = n_bars - 3 (exec_bar = n_bars - 2): bar n_bars - 1 has no next OPEN yet.
+    for t in range(max(0, n_bars - 2)):
         # 1. Decide target weights after bar t close -> active on bar t+1 OPEN
         if t >= next_reb:
             col = signal[:, t]
@@ -708,8 +785,14 @@ def _simulate_cs_quantiles(
                     if neg_sum > 1e-12:
                         new_ls[new_ls < 0] *= 0.5 / neg_sum
 
+                portfolio_started = True
                 cur_q = new_q
                 cur_ls = new_ls
+                next_reb = t + rebalance_days
+            elif portfolio_started:
+                # Cross-section fell below threshold: flatten to cash instead of freezing stale legs.
+                cur_q = np.zeros((n_quantiles, n_syms), dtype='float64')
+                cur_ls = np.zeros(n_syms, dtype='float64')
                 next_reb = t + rebalance_days
 
         exec_bar = t + 1
@@ -726,19 +809,20 @@ def _simulate_cs_quantiles(
         has_ret = np.isfinite(ret_k)
         r_safe = np.where(has_ret, ret_k, 0.0)
 
-        if np.any(cur_ls != 0.0):
+        if portfolio_started and (np.any(has_ret) or to > 0.0):
             for qi in range(n_quantiles):
                 wq = cur_q[qi]
-                if np.any(wq != 0.0):
-                    q_ret[qi, exec_bar] = float(np.dot(wq, r_safe))
-            g = float(np.dot(cur_ls, r_safe))
+                q_ret[qi, exec_bar] = float(np.dot(wq, r_safe)) if np.any(wq != 0.0) else 0.0
+            has_pos = bool(np.any(cur_ls != 0.0))
+            g = float(np.dot(cur_ls, r_safe)) if has_pos else 0.0
             ls_gross[exec_bar] = g
             ls_net[exec_bar] = g - to * 2.0 * cost_rate
-            contrib = cur_ls * r_safe
-            sym_pnl += contrib
-            sym_long_bars += (cur_ls > 1e-12)
-            sym_short_bars += (cur_ls < -1e-12)
-            sym_active_bars += (np.abs(cur_ls) > 1e-12)
+            if has_pos:
+                contrib = cur_ls * r_safe
+                sym_pnl += contrib
+                sym_long_bars += (cur_ls > 1e-12)
+                sym_short_bars += (cur_ls < -1e-12)
+                sym_active_bars += (np.abs(cur_ls) > 1e-12)
 
     return {
         'q_ret': q_ret,
@@ -917,7 +1001,7 @@ def _evaluate_cs(
         y_ric_m = float(np.mean(ok_y)) if len(ok_y) else math.nan
         y_ric_sd = float(np.std(ok_y, ddof=1)) if len(ok_y) > 1 else math.nan
         y_icir = (y_ric_m / y_ric_sd) if (math.isfinite(y_ric_sd) and y_ric_sd > 1e-12) else math.nan
-        y_ls_m = _curve_metrics(sim['ls_net'][ym], bpy)
+        y_ls_m = _curve_metrics(sim['ls_net'][ym], bpy, span_bars=int(np.sum(ym)))
         y_cov = coverage[ym]
         by_year.append({
             'year': yr,
@@ -1014,6 +1098,29 @@ def _apply_ts_threshold(signal: np.ndarray, ts_threshold: float) -> np.ndarray:
     return np.where(finite, np.where(np.abs(signal) > thresh, signal, 0.0), np.nan)
 
 
+def _ts_daily_edge(
+    eff_signal: np.ndarray,
+    fwd: np.ndarray,
+    vol_mat: np.ndarray,
+    horizon: int,
+) -> np.ndarray:
+    """Daily cross-symbol average vol-normalized directional edge over active TS calls."""
+    active_sig = np.isfinite(eff_signal) & (np.abs(eff_signal) > 1e-12)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        norm_fwd = np.where(
+            np.isfinite(vol_mat) & (vol_mat > 1e-8),
+            fwd / (vol_mat * math.sqrt(float(horizon))),
+            fwd,
+        )
+    prod = np.where(active_sig & np.isfinite(norm_fwd), np.sign(eff_signal) * norm_fwd, np.nan)
+    cnt_t = np.isfinite(prod).sum(axis=0)
+    return np.where(
+        cnt_t > 0,
+        np.where(np.isfinite(prod), prod, 0.0).sum(axis=0) / np.maximum(cnt_t, 1),
+        np.nan,
+    )
+
+
 def _simulate_ts_portfolio(
     signal: np.ndarray,
     r_oo: np.ndarray,
@@ -1032,12 +1139,15 @@ def _simulate_ts_portfolio(
     Supports neutral/flat zones (exact ``0.0`` signals or ``|signal| <= ts_threshold``):
     once active evaluation starts, flat days earn ``0.0`` gross return, closing trades
     still incur turnover costs, and neutral symbols sit in cash without concentrating
-    risk onto remaining active legs.
+    risk onto remaining active legs. Also tracks standalone single-symbol weights for
+    universe-size-invariant per-symbol reporting.
     """
     eff_signal = _apply_ts_threshold(signal, ts_threshold)
     n_syms, n_bars = eff_signal.shape
     weights = np.zeros((n_syms, n_bars), dtype='float64')
+    sym_weights = np.zeros((n_syms, n_bars), dtype='float64')
     cur_w = np.zeros(n_syms, dtype='float64')
+    cur_sym_w = np.zeros(n_syms, dtype='float64')
     next_reb = -1
     cost_rate = float(cost_bps) * 1e-4
     daily_target_vol = float(target_vol) / math.sqrt(max(1.0, bpy))
@@ -1056,7 +1166,8 @@ def _simulate_ts_portfolio(
     sym_short_bars = np.zeros(n_syms, dtype='int64')
     sym_active_bars = np.zeros(n_syms, dtype='int64')
 
-    for t in range(n_bars - 1):
+    # Stop at t = n_bars - 3 (exec_bar = n_bars - 2): bar n_bars - 1 has no next OPEN yet.
+    for t in range(max(0, n_bars - 2)):
         if t >= next_reb:
             col = eff_signal[:, t]
             ok = np.isfinite(col)
@@ -1069,45 +1180,62 @@ def _simulate_ts_portfolio(
                 portfolio_started = True
                 sym_started[ready] = True
                 new_w = np.zeros(n_syms, dtype='float64')
+                new_sym_w = np.zeros(n_syms, dtype='float64')
                 idx = np.where(ready)[0]
                 sig_v = np.clip(col[idx], -2.0, 2.0)
+                n_ready = len(idx)
                 if weighting == 'inv_vol':
                     vols = vol_mat[idx, t]
                     # Each ready symbol gets an equal share of portfolio vol budget;
                     # neutral (0.0) signals stay flat in cash without re-leveraging other legs.
-                    n_ready = len(idx)
                     raw_w = (sig_v * daily_target_vol) / (vols * math.sqrt(float(n_ready)))
                     # Cap gross leverage at 3.0x to prevent extreme leverage spikes in ultra-low vol
                     gross_lev = float(np.sum(np.abs(raw_w)))
                     if gross_lev > 3.0:
                         raw_w *= 3.0 / gross_lev
                     new_w[idx] = raw_w
+                    new_sym_w[idx] = np.clip((sig_v * daily_target_vol) / vols, -3.0, 3.0)
                 else:
-                    n_ready = len(idx)
-                    new_w[idx] = np.clip(sig_v, -1.0, 1.0) / float(n_ready)
+                    eq_sig = np.clip(sig_v, -1.0, 1.0)
+                    new_w[idx] = eq_sig / float(n_ready)
+                    new_sym_w[idx] = eq_sig
 
                 if buffer > 0.0 and np.any(cur_w != 0.0):
                     same_side = (cur_w * new_w) > 0.0
                     rel_diff = np.abs(new_w - cur_w) / np.maximum(np.abs(new_w), 1e-12)
                     keep = same_side & (rel_diff < buffer)
                     new_w = np.where(keep, cur_w, new_w)
+                if buffer > 0.0 and np.any(cur_sym_w != 0.0):
+                    same_s = (cur_sym_w * new_sym_w) > 0.0
+                    rel_s = np.abs(new_sym_w - cur_sym_w) / np.maximum(np.abs(new_sym_w), 1e-12)
+                    keep_s = same_s & (rel_s < buffer)
+                    new_sym_w = np.where(keep_s, cur_sym_w, new_sym_w)
 
                 cur_w = new_w
+                cur_sym_w = new_sym_w
+                next_reb = t + rebalance_days
+            elif portfolio_started:
+                # No symbol ready on rebalance day: flatten cleanly instead of freezing stale weights.
+                cur_w = np.zeros(n_syms, dtype='float64')
+                cur_sym_w = np.zeros(n_syms, dtype='float64')
                 next_reb = t + rebalance_days
 
         exec_bar = t + 1
         prev_w = weights[:, t] if t > 0 else np.zeros(n_syms, dtype='float64')
+        prev_sym_w = sym_weights[:, t] if t > 0 else np.zeros(n_syms, dtype='float64')
         dw = np.abs(cur_w - prev_w)
+        sym_dw = np.abs(cur_sym_w - prev_sym_w)
         to = 0.5 * float(np.sum(dw))
         turnover[exec_bar] = to
-        sym_to[:, exec_bar] = dw
+        sym_to[:, exec_bar] = 0.5 * sym_dw
         weights[:, exec_bar] = cur_w
+        sym_weights[:, exec_bar] = cur_sym_w
 
         ret_k = r_oo[:, exec_bar]
         has_ret = np.isfinite(ret_k)
         r_safe = np.where(has_ret, ret_k, 0.0)
 
-        if portfolio_started:
+        if portfolio_started and (np.any(has_ret) or to > 0.0):
             has_pos = bool(np.any(cur_w != 0.0))
             g = float(np.dot(cur_w, r_safe)) if has_pos else 0.0
             gross[exec_bar] = g
@@ -1115,10 +1243,10 @@ def _simulate_ts_portfolio(
             for s in range(n_syms):
                 if not sym_started[s]:
                     continue
-                if has_ret[s] or dw[s] > 0.0:
-                    sg = cur_w[s] * r_safe[s]
+                if has_ret[s] or sym_dw[s] > 0.0:
+                    sg = cur_sym_w[s] * r_safe[s]
                     sym_gross[s, exec_bar] = sg
-                    sym_net[s, exec_bar] = sg - dw[s] * cost_rate
+                    sym_net[s, exec_bar] = sg - sym_dw[s] * cost_rate
                 if has_ret[s]:
                     sym_eval_bars[s] += 1
                     if cur_w[s] > 1e-12:
@@ -1185,15 +1313,7 @@ def _evaluate_ts(
 
         # Daily directional hit-correlation series across active (non-neutral) symbols
         # Sign(signal) * (fwd / vol) averaged across active calls on bar t
-        with np.errstate(divide='ignore', invalid='ignore'):
-            norm_fwd = np.where(np.isfinite(vol_mat) & (vol_mat > 1e-8), fwd / (vol_mat * math.sqrt(float(h))), fwd)
-        prod = np.where(active_sig & np.isfinite(norm_fwd), np.sign(eff_signal) * norm_fwd, np.nan)
-        cnt_t = np.isfinite(prod).sum(axis=0)
-        daily_edge = np.where(
-            cnt_t > 0,
-            np.where(np.isfinite(prod), prod, 0.0).sum(axis=0) / np.maximum(cnt_t, 1),
-            np.nan,
-        )
+        daily_edge = _ts_daily_edge(eff_signal, fwd, vol_mat, h)
         nw_t = newey_west_tstat(daily_edge, max_lag=max(1, h - 1))
 
         sim_h = _simulate_ts_portfolio(
@@ -1221,6 +1341,7 @@ def _evaluate_ts(
     if primary_fwd is None:
         primary_fwd = compute_forward_returns(r_oo, primary_horizon)
         primary_sym_ics = [spearman_1d(eff_signal[s], primary_fwd[s], min_obs=15) for s in range(n_syms)]
+        primary_daily_ic_proxy = _ts_daily_edge(eff_signal, primary_fwd, vol_mat, primary_horizon)
 
     sim = _simulate_ts_portfolio(
         eff_signal, r_oo, vol_mat,
@@ -1246,6 +1367,7 @@ def _evaluate_ts(
     pct_mat = ts_rank_pct(raw_mat, window=min(120, max(20, n_bars // 3)))
     # Use 1-day open-to-open return at t+1 for clean annualized bucket return
     fwd_1 = compute_forward_returns(r_oo, 1)
+    eval_day = np.any(np.isfinite(pct_mat) & np.isfinite(fwd_1), axis=0)
     quantiles: list[dict[str, Any]] = []
     q_ann_rets: list[float] = []
     edges = np.linspace(0.0, 1.0, eff_q + 1)
@@ -1256,10 +1378,16 @@ def _evaluate_ts(
         in_bin = np.isfinite(pct_mat) & np.isfinite(fwd_1) & (
             (pct_mat >= lo) & (pct_mat <= hi if qi == eff_q - 1 else pct_mat < hi)
         )
-        # Daily average return across symbols currently sitting in bin qi (executed on t+1)
+        # Daily average return across symbols currently sitting in bin qi (executed on t+1);
+        # empty-bin days inside the evaluated window sit in cash (0.0) so annualized return
+        # matches calendar duration and equity curve instead of over-annualizing sparse hits.
         q_daily = np.full(n_bars, np.nan, dtype='float64')
         cnt = in_bin.sum(axis=0)
-        mean_r = np.where(cnt > 0, np.where(in_bin, fwd_1, 0.0).sum(axis=0) / np.maximum(cnt, 1), np.nan)
+        mean_r = np.where(
+            cnt > 0,
+            np.where(in_bin, fwd_1, 0.0).sum(axis=0) / np.maximum(cnt, 1),
+            np.where(eval_day, 0.0, np.nan),
+        )
         q_daily[1:] = mean_r[:-1]
         qm = _curve_metrics(q_daily, bpy)
         eq = np.cumprod(1.0 + np.where(np.isfinite(q_daily), np.clip(q_daily, -0.999999, None), 0.0))
@@ -1331,7 +1459,7 @@ def _evaluate_ts(
         ok_yd = y_de[np.isfinite(y_de)]
         y_de_sd = float(np.std(ok_yd, ddof=1)) if len(ok_yd) > 1 else math.nan
         y_ir = (float(np.mean(ok_yd)) / y_de_sd) if (len(ok_yd) > 1 and y_de_sd > 1e-12) else math.nan
-        y_pm = _curve_metrics(sim['net'][ym], bpy)
+        y_pm = _curve_metrics(sim['net'][ym], bpy, span_bars=int(np.sum(ym)))
         y_cov = coverage[ym]
         by_year.append({
             'year': yr,
@@ -1463,10 +1591,33 @@ def run_factor_evaluation(
     items = parse_factor_spec(factor_items) if isinstance(factor_items, str) else list(factor_items)
     if mode not in ('cs', 'ts'):
         raise ValueError(f"mode must be 'cs' or 'ts', got {mode!r}")
+    if mode == 'cs' and len(market.symbols) < 2:
+        raise ValueError('Cross-sectional (cs) evaluation requires at least 2 symbols')
+    if combine_method not in ('weighted', 'icir_weighted', 'orthogonal'):
+        raise ValueError(f'Unsupported combine_method {combine_method!r}')
+    if weighting not in ('inv_vol', 'equal'):
+        raise ValueError(f"weighting must be 'inv_vol' or 'equal', got {weighting!r}")
+    if isinstance(rebalance_days, bool) or int(rebalance_days) < 1:
+        raise ValueError(f'rebalance_days must be an integer >= 1, got {rebalance_days!r}')
+    rebalance_days = int(rebalance_days)
+    if isinstance(n_quantiles, bool) or int(n_quantiles) < 2:
+        raise ValueError(f'n_quantiles must be an integer >= 2, got {n_quantiles!r}')
+    n_quantiles = int(n_quantiles)
+    if isinstance(vol_window, bool) or int(vol_window) < 2:
+        raise ValueError(f'vol_window must be an integer >= 2, got {vol_window!r}')
+    vol_window = int(vol_window)
+    cost_bps_val = float(cost_bps)
+    if not math.isfinite(cost_bps_val) or cost_bps_val < 0.0:
+        raise ValueError(f'cost_bps must be a finite number >= 0, got {cost_bps!r}')
+    buffer_val = float(buffer)
+    if not math.isfinite(buffer_val) or not (0.0 <= buffer_val <= 0.5):
+        raise ValueError(f'buffer must be a finite number in [0, 0.5], got {buffer!r}')
     ts_thresh_val = float(ts_threshold)
     if not math.isfinite(ts_thresh_val) or ts_thresh_val < 0.0:
         raise ValueError(f'ts_threshold must be a finite number >= 0, got {ts_threshold!r}')
     eff_ts_threshold = ts_thresh_val if mode == 'ts' else 0.0
+    cost_bps = cost_bps_val
+    buffer = buffer_val
 
     clean_horizons = sorted({int(h) for h in horizons if int(h) > 0})
     if not clean_horizons:
@@ -1557,18 +1708,22 @@ def run_factor_evaluation(
                 s_ics = [spearman_1d(cm_eff[s], primary_fwd[s], min_obs=15) for s in range(ctx.n_symbols)]
                 ok_s = [v for v in s_ics if math.isfinite(v)]
                 ic_m = float(np.mean(ok_s)) if ok_s else math.nan
+                c_de = _ts_daily_edge(cm_eff, primary_fwd, vol_mat, primary_h)
+                ok_cde = c_de[np.isfinite(c_de)]
+                cde_sd = float(np.std(ok_cde, ddof=1)) if len(ok_cde) > 1 else math.nan
+                icir = (float(np.mean(ok_cde)) / cde_sd) if (len(ok_cde) > 1 and cde_sd > 1e-12) else math.nan
                 tsim = _simulate_ts_portfolio(
                     cm_eff, r_oo, vol_mat,
                     rebalance_days=rebalance_days, weighting=weighting,
                     cost_bps=cost_bps, buffer=buffer, bpy=bpy,
                 )
                 pm = _curve_metrics(tsim['net'], bpy)
-                icir = pm['sharpe_ratio'] if pm['sharpe_ratio'] is not None else math.nan
                 active_m = np.isfinite(tsim['gross'])
                 c_to = float(np.mean(tsim['turnover'][active_m]) * bpy) if np.any(active_m) else 0.0
             component_stats.append({
+                'id': comp['id'],
                 'key': comp['key'],
-                'label': comp['label'],
+                'label': comp['display_label'],
                 'weight': comp['weight'],
                 'params': comp['params'],
                 'rank_ic_mean': _safe_float(ic_m),
@@ -1579,7 +1734,13 @@ def run_factor_evaluation(
                 'ann_turnover': _safe_float(c_to),
             })
 
-        entries = [(c['key'], c['norm']) for c in components]
+        entries = [
+            (
+                c['id'],
+                _apply_ts_threshold(c['norm'], eff_ts_threshold) if mode == 'ts' and eff_ts_threshold > 0.0 else c['norm'],
+            )
+            for c in components
+        ]
         corr_matrix = compute_correlation_matrix(
             entries, mode=mode, fwd_ret=primary_fwd, min_cs=eff_min_cs,
         )
@@ -1595,6 +1756,8 @@ def run_factor_evaluation(
             fwd_ret=primary_fwd,
             min_cs=eff_min_cs,
             threshold=redundancy_threshold,
+            preprocess=preprocess,
+            ts_threshold=eff_ts_threshold,
         )
 
     redundant_count = sum(1 for row in (library_corr or []) if row.get('redundant'))

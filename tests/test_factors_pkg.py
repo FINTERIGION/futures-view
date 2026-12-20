@@ -64,7 +64,7 @@ def _build_multi_contract_market(symbols=('SA', 'CF', 'FG', 'RB', 'HC'), n_bars=
 def test_discover_factors_finds_all_bundled():
     found = discover_factors()
     assert EXPECTED_FACTORS.issubset(found.keys())
-    for key, cls in found.items():
+    for cls in found.values():
         assert describe_errors(cls) == []
         space = resolve_space(cls)
         for pkey in space:
@@ -96,6 +96,54 @@ def test_every_builtin_factor_computes_and_is_causal(key):
     sub_market = build_market(sub_products, cut, start='2024-01-01')
     mat_sub = evaluate_factor_matrix(cls, FactorContext(sub_market))
     np.testing.assert_allclose(mat[:, :cut], mat_sub, rtol=1e-10, atol=1e-12, equal_nan=True)
+
+
+def test_ewmac_is_strictly_causal_during_slow_warmup():
+    """Truncating inside the slow-EMA warmup (< slow) must never emit a leaky final bar."""
+    full_market = _build_multi_contract_market(n_bars=80)
+    cls = load_registered_factor('ewmac')
+    mat_full = evaluate_factor_matrix(cls, FactorContext(full_market))
+    assert np.all(np.isnan(mat_full[:, :63]))
+
+    for cut in (20, 30, 63):
+        sub_products = {}
+        for sym, panel in full_market.products.items():
+            w_sub = {k: v[:cut].copy() for k, v in panel.weighted.items()}
+            c_sub = {}
+            for code, cs in panel.contracts.items():
+                keep = cs.live_bars < cut
+                c_sub[code] = {int(cs.live_bars[j]): tuple(cs.ohlcv[j]) for j in np.where(keep)[0]}
+            sub_products[sym] = build_panel(
+                sym, cut, weighted=w_sub, contracts=c_sub,
+                contract_by_bar=list(panel.contract_by_bar[:cut]), first_bar=panel.first_bar,
+            )
+        sub_market = build_market(sub_products, cut, start='2024-01-01')
+        mat_sub = evaluate_factor_matrix(cls, FactorContext(sub_market))
+        assert np.all(np.isnan(mat_sub)), f'Ewmac leaked finite warmup values at cut={cut}'
+        np.testing.assert_allclose(mat_full[:, :cut], mat_sub, equal_nan=True)
+
+
+def test_basis_momentum_has_zero_roll_jump_and_tracks_near_over_far_excess():
+    """Rolling near/far contracts on flat prices must yield 0.0 (no seasonal carry jump)."""
+    n_bars = 40
+    c05 = {i: (100.0, 100.0, 100.0, 100.0, 100.0, 5000.0, 1000.0) for i in range(25)}
+    c09 = {i: (95.0, 95.0, 95.0, 95.0, 95.0, 4000.0, 1000.0) for i in range(n_bars)}
+    c01 = {i: (105.0, 105.0, 105.0, 105.0, 105.0, 3000.0, 1000.0) for i in range(15, n_bars)}
+    cbb = ['SA2505'] * 20 + ['SA2509'] * 20
+    panel = build_panel('SA', n_bars, contracts={'SA2505': c05, 'SA2509': c09, 'SA2601': c01}, contract_by_bar=cbb)
+    market = build_market({'SA': panel}, n_bars, start='2025-01-01')
+    cls = load_registered_factor('basis_momentum')
+    flat_out = evaluate_factor_matrix(cls, FactorContext(market), {'lookback': 10, 'smooth': 1})
+    np.testing.assert_allclose(flat_out[0, 10:], 0.0, atol=1e-12)
+
+    # When near rises 1%/bar while far stays flat across the same roll, trailing 10d excess is +0.10.
+    c05_r = {i: (100.0 * np.exp(0.01 * i),) * 5 + (5000.0, 1000.0) for i in range(25)}
+    c09_r = {i: (95.0 * (np.exp(0.01 * (i - 19)) if i >= 20 else 1.0),) * 5 + (4000.0, 1000.0) for i in range(n_bars)}
+    c01_r = {i: (105.0,) * 5 + (3000.0, 1000.0) for i in range(15, n_bars)}
+    panel_r = build_panel('SA', n_bars, contracts={'SA2505': c05_r, 'SA2509': c09_r, 'SA2601': c01_r}, contract_by_bar=cbb)
+    market_r = build_market({'SA': panel_r}, n_bars, start='2025-01-01')
+    trend_out = evaluate_factor_matrix(cls, FactorContext(market_r), {'lookback': 10, 'smooth': 1})
+    np.testing.assert_allclose(trend_out[0, 10:], 0.10, atol=1e-12)
 
 
 def test_factor_spec_parsing_and_validation():

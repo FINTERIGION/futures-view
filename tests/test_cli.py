@@ -107,6 +107,12 @@ def test_factor_cli_parses_and_validates_ts_threshold():
         ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', '2.5'],
         ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', 'nan'],
         ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', 'inf'],
+        ['factor', '--factors', 'ewmac', '--cost-bps', '-5'],
+        ['factor', '--factors', 'ewmac', '--cost-bps', 'nan'],
+        ['factor', '--factors', 'ewmac', '--rebalance', '0'],
+        ['factor', '--factors', 'ewmac', '--quantiles', '1'],
+        ['factor', '--factors', 'ewmac', '--vol-window', '1'],
+        ['factor', '--factors', 'ewmac', '--buffer', '0.9'],
     ):
         with pytest.raises(SystemExit):
             main._parse_args(bad_argv)

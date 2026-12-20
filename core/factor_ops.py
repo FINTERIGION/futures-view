@@ -50,7 +50,13 @@ def _as_2d(mat: np.ndarray) -> tuple[np.ndarray, bool]:
 # ---------------------------------------------------------------------
 
 def ts_returns(prices: np.ndarray, periods: int = 1, *, log: bool = True) -> np.ndarray:
-    """Strictly causal ``periods``-bar returns along axis=1."""
+    """Strictly causal ``periods``-bar returns along axis=1.
+
+    Dark/missing bars remain ``NaN`` in the output, while the lagged reference
+    price at ``t - periods`` causally carries forward the most recent positive
+    finite print ``<= t - periods`` so a single internal dark bar in a union
+    calendar does not drop the recovery-day move or punch spurious NaN holes.
+    """
     if periods <= 0:
         raise ValueError(f'periods must be positive, got {periods}')
     arr, was_1d = _as_2d(prices)
@@ -58,7 +64,15 @@ def ts_returns(prices: np.ndarray, periods: int = 1, *, log: bool = True) -> np.
     out = np.full((n_syms, n_bars), np.nan, dtype='float64')
     if n_bars <= periods:
         return out[0] if was_1d else out
-    prev = arr[:, :-periods]
+
+    # Strictly causal forward-fill used solely for the lagged reference ``t - periods``.
+    pos_valid = np.isfinite(arr) & (arr > 0.0)
+    idx = np.where(pos_valid, np.arange(n_bars, dtype='int64')[None, :], -1)
+    np.maximum.accumulate(idx, axis=1, out=idx)
+    safe_idx = np.maximum(idx, 0)
+    ffilled = np.where(idx >= 0, arr[np.arange(n_syms)[:, None], safe_idx], np.nan)
+
+    prev = ffilled[:, :-periods]
     curr = arr[:, periods:]
     ok = np.isfinite(prev) & np.isfinite(curr) & (prev > 0.0) & (curr > 0.0)
     with np.errstate(divide='ignore', invalid='ignore'):
@@ -293,30 +307,48 @@ def ts_skew(
     arr, was_1d = _as_2d(mat)
     n_syms, n_bars = arr.shape
     out = np.full((n_syms, n_bars), np.nan, dtype='float64')
-    req = max(10, window // 2) if min_periods is None else max(3, int(min_periods))
-    if n_bars < window:
+    req = max(3, min(window, max(10, window // 2) if min_periods is None else int(min_periods)))
+    if n_bars < req:
         return out[0] if was_1d else out
 
     for s in range(n_syms):
         row = arr[s]
-        w = sliding_window_view(row, window)
-        valid = np.isfinite(w)
-        cnt = valid.sum(axis=1)
-        good = np.isfinite(row[window - 1:]) & (cnt >= req)
-        if not np.any(good):
-            continue
-        wg = w[good]
-        vg = valid[good]
-        n = cnt[good].astype('float64')
-        mean = np.where(vg, wg, 0.0).sum(axis=1) / n
-        diff = np.where(vg, wg - mean[:, None], 0.0)
-        m2 = (diff * diff).sum(axis=1) / n
-        m3 = (diff * diff * diff).sum(axis=1) / n
-        with np.errstate(divide='ignore', invalid='ignore'):
-            # Adjusted Fisher-Pearson sample skewness
-            g1 = np.where(m2 > 1e-24, m3 / (m2 ** 1.5), np.nan)
-            adj = np.sqrt(n * (n - 1.0)) / np.maximum(n - 2.0, 1.0)
-            out[s, window - 1:][good] = np.where(n > 2.0, adj * g1, np.nan)
+        # Warmup prefix [req - 1 .. window - 2] when min_periods < window
+        prefix_end = min(n_bars, window - 1)
+        for i in range(req - 1, prefix_end):
+            if not math.isfinite(row[i]):
+                continue
+            sl = row[:i + 1]
+            ok = sl[np.isfinite(sl)]
+            n_ok = len(ok)
+            if n_ok >= req and n_ok > 2:
+                mu = float(np.mean(ok))
+                diff = ok - mu
+                m2 = float(np.mean(diff * diff))
+                if m2 > 1e-24:
+                    m3 = float(np.mean(diff * diff * diff))
+                    g1 = m3 / (m2 ** 1.5)
+                    adj = math.sqrt(n_ok * (n_ok - 1.0)) / (n_ok - 2.0)
+                    out[s, i] = adj * g1
+        if n_bars >= window:
+            w = sliding_window_view(row, window)
+            valid = np.isfinite(w)
+            cnt = valid.sum(axis=1)
+            good = np.isfinite(row[window - 1:]) & (cnt >= req)
+            if not np.any(good):
+                continue
+            wg = w[good]
+            vg = valid[good]
+            n = cnt[good].astype('float64')
+            mean = np.where(vg, wg, 0.0).sum(axis=1) / n
+            diff = np.where(vg, wg - mean[:, None], 0.0)
+            m2 = (diff * diff).sum(axis=1) / n
+            m3 = (diff * diff * diff).sum(axis=1) / n
+            with np.errstate(divide='ignore', invalid='ignore'):
+                # Adjusted Fisher-Pearson sample skewness
+                g1 = np.where(m2 > 1e-24, m3 / (m2 ** 1.5), np.nan)
+                adj = np.sqrt(n * (n - 1.0)) / np.maximum(n - 2.0, 1.0)
+                out[s, window - 1:][good] = np.where(n > 2.0, adj * g1, np.nan)
     return out[0] if was_1d else out
 
 
@@ -509,6 +541,13 @@ def preprocess_factor(
     rolling avg-abs scaling capped at ``[-2, 2]``).
     """
     arr, was_1d = _as_2d(mat)
+    if mode not in ('cs', 'ts'):
+        raise ValueError(f"mode must be 'cs' or 'ts', got {mode!r}")
+    if mode == 'ts' and method in ('rank', 'zscore'):
+        raise ValueError(
+            f"Cross-sectional preprocess {method!r} cannot be used in time-series ('ts') mode; "
+            "use 'auto', 'forecast', 'ts_zscore', 'ts_rank', 'sign', or 'raw'"
+        )
     eff = ('rank' if mode == 'cs' else 'forecast') if method == 'auto' else method
 
     if eff == 'raw':
