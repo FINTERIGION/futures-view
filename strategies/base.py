@@ -18,11 +18,11 @@ import numpy as np
 from datafeed.products import product_costs
 
 from core.indicators import guard
-from core.params import Categorical, Float, Int, Spec
+from core.params import Categorical, Float, Int, Spec, Str
 from core.types import Bar
 
 __all__ = [
-    'Strategy', 'SetupContext', 'BarContext', 'Int', 'Float', 'Categorical', 'Spec',
+    'Strategy', 'SetupContext', 'BarContext', 'Int', 'Float', 'Categorical', 'Str', 'Spec',
 ]
 
 logger = logging.getLogger(__name__)
@@ -70,6 +70,8 @@ class SetupContext:
         self._engine = engine
         self.symbols = list(engine.symbols)
         self.dates = engine.market.dates
+        self._sym_index = {sym: idx for idx, sym in enumerate(self.symbols)}
+        self._factor_ctx = None
 
     @property
     def market(self):
@@ -119,6 +121,22 @@ class SetupContext:
         return self._engine.market.products[sym].carry(
             self.dates, min_months=min_months, max_months=max_months,
         )
+
+    def factor_context(self):
+        """Lazily cached :class:`factors.base.FactorContext` bound to this run's ``MarketData``."""
+        if self._factor_ctx is None:
+            from factors.base import FactorContext
+            self._factor_ctx = FactorContext(self._engine.market)
+        return self._factor_ctx
+
+    def factor(self, key: str, **overrides) -> np.ndarray:
+        """Compute registered factor ``key`` as ``float64[n_symbols, n_bars]``."""
+        return self.factor_context().factor(key, **overrides)
+
+    def factor_for(self, key: str, sym: str, **overrides) -> np.ndarray:
+        """1D causal factor series for ``sym`` aligned to ``ctx.dates``."""
+        mat = self.factor(key, **overrides)
+        return mat[self._sym_index[sym]]
 
     def add_indicator(self, name: str, sym: str, array, *, allow_gaps: bool = False) -> None:
         """Register a precomputed full-series indicator.

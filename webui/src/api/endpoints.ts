@@ -11,6 +11,9 @@ import type {
   Coverage,
   DeliveryResult,
   ExchangeMeta,
+  FactorEvaluateParams,
+  FactorInfo,
+  FactorSymbolSeries,
   IndicatorInfo,
   IndicatorValues,
   JobState,
@@ -74,6 +77,14 @@ export const strategiesApi = {
   get: (key: string) => api.get<StrategyInfo>(`/strategies/${seg(key)}`),
   reload: () =>
     api.post<{ reloaded: boolean; strategies: string[]; failed: Record<string, string> }>('/strategies/reload'),
+}
+
+export const factorsApi = {
+  list: () => api.get<FactorInfo[]>('/factors'),
+  get: (key: string) => api.get<FactorInfo>(`/factors/${seg(key)}`),
+  reload: () =>
+    api.post<{ reloaded: boolean; factors: string[]; failed: Record<string, string> }>('/factors/reload'),
+  evaluate: (body: FactorEvaluateParams) => api.post<{ job_id: string; run_id: string }>('/factors/evaluate', body),
 }
 
 export const indicatorsApi = {
@@ -165,6 +176,7 @@ export const runsApi = {
   list: (kind?: string) => api.get<RunSummary[]>(`/runs${kind ? `?kind=${encodeURIComponent(kind)}` : ''}`),
   get: (id: string) => api.get<RunDetail>(`/runs/${seg(id)}`),
   price: (id: string, symbol: string) => api.get<RunPrice>(`/runs/${seg(id)}/price/${seg(symbol)}`),
+  factor: (id: string, symbol: string) => api.get<FactorSymbolSeries>(`/runs/${seg(id)}/factor/${seg(symbol)}`),
   remove: (id: string) => api.del<{ deleted: string }>(`/runs/${seg(id)}`),
 }
 

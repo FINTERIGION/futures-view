@@ -34,7 +34,8 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | **Signals Tab** | Save capital-aware strategy monitors in SQLite (`results/webpanel.db`, including `cash` and optional replay `start`) and compute last-bar signal snapshots (`core.alert.run_alert_snapshot`): reference capital / simulated equity / margin strip, holding side, pending action, suggested lots (`delta_lots → target_lots`), estimated margin, roll reminders (next-open due & 5-day upcoming), entry/last reference price, stop, and take-profit per product. Toggle per-row inclusion in scheduled push. |
 | **Alert Notifications Modal** | Opened from the top-right bell button (centered floating dialog alongside Web Access and Keyboard Shortcuts). Configure global weekday reminder time(s), Telegram Bot (with optional reverse-proxy API base & proxy) or Generic JSON Webhook channels, trigger manual update & push (with capital sizing & roll reminder sections), and inspect delivery history. |
 | **Backtest Tab** | Run discovered strategies over selected universe (with one-click "Apply recommended" when a strategy declares `recommended_symbols`), date window, and collapsible Execution & Risk settings (`roll_mode`, `limit_lock_pct`, `min_volume`); view metrics (including limit-lock & liquidity flags), equity curve, trade log, and breakdowns by symbol and exit reason. |
-| **History Tab** | Browse past runs stored in `results/webpanel.db`; click to overlay fills on the chart and restore form parameters (including execution config), or delete runs. |
+| **Factors Tab** | Evaluate single or multi-factor CTA composites in Cross-Sectional (`CS`) or Time-Series (`TS`) mode; inspect RankIC/ICIR, Newey-West `t`-stat, horizon decay, quantile monotonicity, gross vs net equity, by-year/by-symbol tables, correlation heatmap, and library redundancy warnings; overlay factor signals onto a main-chart sub-pane or click **Run in Backtest** to prefill `factor_portfolio`. |
+| **History Tab** | Browse past strategy backtests and factor evaluations stored in `results/webpanel.db` (filterable by type); click to restore form parameters and overlay fills or factor sub-panes on the chart, or delete runs. |
 
 ## Keyboard Shortcuts
 
@@ -58,6 +59,7 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | `/api/data/{coverage,update}` | `GET, POST` | On-disk CSV coverage and background data download jobs |
 | `/api/strategies`, `/api/strategies/{key}`, `/api/strategies/reload` | `GET, POST` | Strategy catalog, single-strategy metadata, parameter spaces, and module hot-reload |
 | `/api/indicators`, `/api/indicators/{key}`, `/api/indicators/reload` | `GET, POST` | Indicator catalog, single-indicator metadata, and module hot-reload |
+| `/api/factors`, `/api/factors/{key}`, `/api/factors/reload`, `/api/factors/evaluate` | `GET, POST` | Factor catalog, metadata, hot-reload, and background CS/TS factor evaluation jobs |
 | `/api/products/{code}/indicators/{key}` | `GET` | Standalone indicator calculation (`?series=weighted\|main\|main_adj\|m01..m12&p=name=value`) |
 | `/api/backtest` | `POST` | Start background backtest job (`roll_mode`, `limit_lock_pct`, `min_volume` persisted on run `config`) |
 | `/api/alerts/preview` | `POST` | Compute capital-aware last-bar signal snapshot (`cash`, optional `start`, roll notices; optionally persisting onto a saved monitor) |
@@ -68,6 +70,7 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | `/api/alerts/dispatch`, `/api/alerts/deliveries` | `POST, GET` | Trigger manual update-and-notify job and browse recent delivery audit logs |
 | `/api/runs`, `/api/runs/{run_id}` | `GET, DELETE` | Saved backtest runs |
 | `/api/runs/{run_id}/price/{symbol}` | `GET` | Per-symbol weighted/contract close series, fill signals, and roll dates for a saved run |
+| `/api/runs/{run_id}/factor/{symbol}` | `GET` | Per-symbol raw & normalized factor time series for a saved factor evaluation run |
 | `/api/jobs`, `/api/jobs/{job_id}`, `/api/jobs/{job_id}/{stream,cancel}` | `GET, POST` | Background job list/status, SSE progress stream, and cancellation |
 
 ## Security & Concurrency Guards

@@ -1,0 +1,117 @@
+"""Unit and strict-causality tests for ``core.factor_ops``."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from core.factor_ops import (
+    cs_demean,
+    cs_rank_1d,
+    cs_winsorize,
+    cs_zscore,
+    preprocess_factor,
+    ts_ema,
+    ts_ewma_vol,
+    ts_forecast_scale,
+    ts_rank_pct,
+    ts_returns,
+    ts_skew,
+    ts_sma,
+    ts_std,
+    ts_zscore,
+)
+
+
+def _assert_causal(fn, mat, cut=60):
+    """Mutating bars > cut must never alter outputs at bars <= cut."""
+    base = fn(mat)
+    perturbed = mat.copy()
+    perturbed[:, cut + 1:] = perturbed[:, cut + 1:] * 3.7 + 19.3
+    after = fn(perturbed)
+    np.testing.assert_allclose(base[:, :cut + 1], after[:, :cut + 1], equal_nan=True)
+
+
+def test_ts_operators_are_strictly_causal():
+    rng = np.random.default_rng(42)
+    prices = 100.0 * np.exp(np.cumsum(rng.normal(0.0005, 0.015, (4, 150)), axis=1))
+    rets = ts_returns(prices, 1, log=True)
+
+    _assert_causal(lambda m: ts_returns(m, 10, log=True), prices)
+    _assert_causal(lambda m: ts_sma(m, 20), prices)
+    _assert_causal(lambda m: ts_ema(m, 15), prices)
+    _assert_causal(lambda m: ts_std(m, 20), prices)
+    _assert_causal(lambda m: ts_ewma_vol(m, span=20, annualize=False), rets)
+    _assert_causal(lambda m: ts_zscore(m, window=30), prices)
+    _assert_causal(lambda m: ts_rank_pct(m, window=40), prices)
+    _assert_causal(lambda m: ts_skew(m, window=30), rets)
+    _assert_causal(lambda m: ts_forecast_scale(m, window=60, min_periods=15), rets)
+
+
+def test_cs_rank_handles_ties_and_nans():
+    vals = np.array([10.0, np.nan, 20.0, 20.0, 30.0])
+    r = cs_rank_1d(vals, center=False)
+    assert np.isnan(r[1])
+    np.testing.assert_allclose(r[[0, 2, 3, 4]], [0.0, 0.5, 0.5, 1.0])
+
+    rc = cs_rank_1d(vals, center=True)
+    np.testing.assert_allclose(rc[[0, 2, 3, 4]], [-1.0, 0.0, 0.0, 1.0])
+
+
+def test_cs_winsorize_and_zscore_and_demean():
+    mat = np.array([
+        [1.0, 1.0],
+        [2.0, 2.0],
+        [3.0, 3.0],
+        [4.0, 4.0],
+        [1000.0, np.nan],
+    ])
+    w = cs_winsorize(mat, method='mad', k=3.0)
+    assert w[4, 0] < 50.0
+    assert np.isnan(w[4, 1])
+
+    z = cs_zscore(mat, winsorize_k=3.0, clip=3.0)
+    assert np.isclose(np.nanmean(z[:, 1]), 0.0, atol=1e-12)
+    assert np.isclose(np.nanstd(z[:, 1]), 1.0, atol=1e-12)
+
+    dm = cs_demean(mat)
+    assert np.isclose(np.nanmean(dm[:, 0]), 0.0, atol=1e-12)
+
+
+def test_preprocess_factor_modes():
+    rng = np.random.default_rng(7)
+    mat = rng.normal(0.0, 1.0, (6, 120))
+    cs_out = preprocess_factor(mat, mode='cs', method='auto')
+    assert np.nanmin(cs_out) >= -1.0 - 1e-12
+    assert np.nanmax(cs_out) <= 1.0 + 1e-12
+
+    ts_out = preprocess_factor(mat, mode='ts', method='auto', ts_window=20)
+    assert np.nanmin(ts_out) >= -2.0 - 1e-12
+    assert np.nanmax(ts_out) <= 2.0 + 1e-12
+
+    with pytest.raises(ValueError, match='Unsupported preprocess'):
+        preprocess_factor(mat, mode='cs', method='bogus')
+
+
+def test_ts_forecast_scale_preserves_neutral_zero_zone_without_diluting_scale():
+    # Ternary signal {-1, 0, +1} with 75% flat (0.0) bars; active bars should stay +/-1.0
+    # and long runs of 0.0 after warmup must stay 0.0 (never turning into NaN).
+    sig = np.zeros((2, 160), dtype='float64')
+    sig[0, 10:15] = 1.0
+    sig[0, 40:45] = -1.0
+    sig[0, 130:135] = 1.0
+    sig[1, 20:25] = 2.0
+    sig[1, 100:105] = -2.0
+
+    scaled = ts_forecast_scale(sig, window=40, min_periods=10, cap=2.0)
+    # Warmup bars (< min_periods) remain NaN
+    assert np.all(np.isnan(scaled[:, :9]))
+    # Long consecutive 0.0 stretch after warmup stays 0.0
+    np.testing.assert_allclose(scaled[0, 50:130], 0.0, atol=1e-12)
+    # Active bars keep unit active scale instead of blowing up to cap=2.0
+    np.testing.assert_allclose(scaled[0, 40:45], -1.0, atol=1e-12)
+    np.testing.assert_allclose(scaled[0, 130:135], 1.0, atol=1e-12)
+    np.testing.assert_allclose(scaled[1, 100:105], -1.0, atol=1e-12)
+
+    # Strict causality still holds with sparse/neutral signals
+    _assert_causal(lambda m: ts_forecast_scale(m, window=40, min_periods=10, cap=2.0), sig, cut=70)

@@ -54,6 +54,8 @@ export function ChartToolbar({
   activeIndicators = [],
   run,
   onFocusRunWindow,
+  factorRun,
+  onFocusFactorWindow,
 }: {
   product?: Product
   hudBar?: Bar | null
@@ -66,10 +68,23 @@ export function ChartToolbar({
   activeIndicators?: IndicatorInfo[]
   run?: RunDetail | null
   onFocusRunWindow?: () => void
+  factorRun?: RunDetail | null
+  onFocusFactorWindow?: () => void
 }) {
   const { t } = useTranslation()
   const dark = useIsDarkMode()
-  const { chartSymbol, setChartSymbol, chartSeries, setChartSeries, toggleIndicator, runId, setRunId } = useWorkspace()
+  const {
+    chartSymbol,
+    setChartSymbol,
+    chartSeries,
+    setChartSeries,
+    toggleIndicator,
+    runId,
+    setRunId,
+    factorRunId,
+    showFactorOverlay,
+    setShowFactorOverlay,
+  } = useWorkspace()
   const job = useJobSlot('backtest')
   const lifecycle = useJobLifecycle()
   const [moreOpen, setMoreOpen] = useState(false)
@@ -322,6 +337,55 @@ export function ChartToolbar({
             <button type="button" className="btn btn-xs btn-ghost" onClick={exitBacktest}>
               <Icon name="close" size={12} />
               {t('workspace.exitBacktest')}
+            </button>
+          </div>
+        )}
+
+        {factorRunId && showFactorOverlay && factorRun?.kind === 'factor' && (
+          <div className="run-overlay-pill">
+            <Icon name="layers" size={12} />
+            <span className="run-overlay-name" title={factorRun.strategy ?? undefined}>
+              {factorRun.strategy ?? t('factors.factor')}
+            </span>
+            {factorRun.symbols.length > 1 && (
+              <select
+                className="run-overlay-select"
+                aria-label={t('factors.switchFactorSymbol')}
+                value={factorRun.symbols.includes(chartSymbol) ? chartSymbol : ''}
+                onChange={(e) => {
+                  if (e.target.value) setChartSymbol(e.target.value)
+                }}
+              >
+                {!factorRun.symbols.includes(chartSymbol) && (
+                  <option value="" disabled>
+                    {chartSymbol}
+                  </option>
+                )}
+                {factorRun.symbols.map((sym) => (
+                  <option key={sym} value={sym}>
+                    {sym}
+                  </option>
+                ))}
+              </select>
+            )}
+            {onFocusFactorWindow && factorRun.start && factorRun.end && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost btn-icon"
+                onClick={onFocusFactorWindow}
+                title={t('factors.focusFactorWindow')}
+                aria-label={t('factors.focusFactorWindow')}
+              >
+                <Icon name="target" size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={() => setShowFactorOverlay(false)}
+            >
+              <Icon name="close" size={12} />
+              {t('factors.exitOverlay')}
             </button>
           </div>
         )}

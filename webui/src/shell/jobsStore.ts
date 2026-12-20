@@ -1,7 +1,7 @@
 import { createContext, useContext } from 'react'
 import type { useJob } from '../hooks/useJob'
 
-export type JobSlot = 'backtest' | 'data' | 'alert' | 'dispatch'
+export type JobSlot = 'backtest' | 'factor' | 'data' | 'alert' | 'dispatch'
 export type Job = ReturnType<typeof useJob>
 
 /** Shared completion tracking owned by the always-mounted `JobsProvider` so
@@ -12,6 +12,8 @@ export interface JobLifecycleTracker {
   trackBacktestRun: (runId: string) => void
   clearPendingBacktestRun: () => void
   claimBacktestOverlay: (fallbackRunId: string | null) => string | null
+  trackFactorRun: (runId: string) => void
+  claimFactorRun: (fallbackRunId: string | null) => string | null
 }
 
 export interface JobsContextValue {

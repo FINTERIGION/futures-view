@@ -49,14 +49,20 @@ class Categorical:
         object.__setattr__(self, 'choices', tuple(choices))
 
 
-Spec = Union[Int, Float, Categorical]
+@dataclass(frozen=True)
+class Str:
+    max_length: int = 2048
+    allow_empty: bool = False
+
+
+Spec = Union[Int, Float, Categorical, Str]
 
 
 def spec_to_json(spec: Spec) -> dict:
     """Render one range spec as a JSON-safe dict.
 
-    Shared by the web panel's strategy and indicator catalogs, so every place a
-    parameter surface is shown describes it identically.
+    Shared by the web panel's strategy, indicator, and factor catalogs, so every
+    place a parameter surface is shown describes it identically.
     """
     if isinstance(spec, Int):
         return {'kind': 'int', 'low': spec.low, 'high': spec.high, 'step': spec.step, 'log': spec.log}
@@ -64,6 +70,8 @@ def spec_to_json(spec: Spec) -> dict:
         return {'kind': 'float', 'low': spec.low, 'high': spec.high, 'step': spec.step, 'log': spec.log}
     if isinstance(spec, Categorical):
         return {'kind': 'categorical', 'choices': list(spec.choices)}
+    if isinstance(spec, Str):
+        return {'kind': 'str', 'max_length': spec.max_length, 'allow_empty': spec.allow_empty}
     raise TypeError(f'Unknown space spec: {spec!r}')
 
 
@@ -150,6 +158,16 @@ def coerce_param(name: str, default, spec: Spec, value):
     load-bearing part: ``period=99999999999`` reaching ``talib.SMA`` is the
     only real way to hurt this process from a request.
     """
+    if isinstance(spec, Str):
+        if not isinstance(value, str):
+            raise ValueError(f'{name!r} expects a string')
+        text = value.strip()
+        if not spec.allow_empty and not text:
+            raise ValueError(f'{name!r} must not be empty')
+        if len(text) > spec.max_length:
+            raise ValueError(f'{name!r} exceeds maximum length {spec.max_length}')
+        return text
+
     if isinstance(default, bool):
         if not isinstance(value, bool):
             raise ValueError(f'{name!r} expects true or false')
@@ -228,10 +246,10 @@ def validated_overrides(cls: type, overrides: dict) -> dict:
             )
         # `resolve_space` passes a declared entry through unchecked, so
         # `space = {'period': (2, 100)}` arrives here as a tuple.
-        if not isinstance(spec, (Int, Float, Categorical)):
+        if not isinstance(spec, (Int, Float, Categorical, Str)):
             raise ValueError(
                 f'{cls.__name__}.space[{name!r}] is {spec!r}, not an Int/Float/'
-                f'Categorical; fix it before overriding {name!r}'
+                f'Categorical/Str; fix it before overriding {name!r}'
             )
         out[name] = coerce_param(name, declared[name], spec, value)
 

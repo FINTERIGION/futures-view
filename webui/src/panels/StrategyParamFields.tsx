@@ -1,6 +1,5 @@
 import { useTranslation } from 'react-i18next'
-import type { StrategyInfo } from '../api/types'
-import { editableParams, type ParamError, type ParamFieldErrors } from '../chart/indicatorParams'
+import { editableParams, type ParamCatalog, type ParamError, type ParamFieldErrors } from '../chart/indicatorParams'
 
 const PARAM_ERROR_KEYS: Record<ParamError, string> = {
   required: 'workspace.paramRequired',
@@ -18,7 +17,7 @@ export function StrategyParamFields({
   paramErrors,
   idPrefix = 'param',
 }: {
-  strategy: StrategyInfo
+  strategy: ParamCatalog
   paramDraft: Record<string, string>
   onParamDraftChange: (name: string, value: string) => void
   onResetParams: () => void

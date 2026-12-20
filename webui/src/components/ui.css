@@ -761,6 +761,14 @@ table.dtable {
   color: var(--text);
 }
 
+.backtest-advanced-toggle svg {
+  transition: transform var(--dur-1) var(--ease);
+}
+
+.backtest-advanced-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+
 .alert-operation {
   color: var(--accent-text);
   font-weight: 600;

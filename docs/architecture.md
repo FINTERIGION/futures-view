@@ -18,13 +18,21 @@ futures-view/
 │   ├── alert.py               #   run_alert_snapshot: last-bar pending action / SL / TP
 │   ├── metrics.py             #   Performance metrics & symbol/exit-reason breakdowns
 │   ├── indicators.py          #   TA-Lib embedded-NaN guard
-│   ├── registry.py            #   Dynamic module discovery for strategies/ and indicators/
-│   └── params.py              #   Int, Float, Categorical specs and override validation
+│   ├── factor_ops.py          #   Strictly causal panel operators (ts_* / cs_* / preprocess)
+│   ├── factor_eval.py         #   Vectorized CS + TS factor evaluator, synthesis, redundancy check
+│   ├── registry.py            #   Dynamic module discovery for strategies/, indicators/, factors/
+│   └── params.py              #   Int, Float, Categorical, Str specs and override validation
+├── factors/                   # CTA factor plugins (tracked examples + gitignored private modules)
+│   ├── base.py                #   Factor, FactorContext, evaluate_factor_matrix
+│   ├── vol_adj_momentum.py  term_structure_carry.py  basis_momentum.py  oi_inflow.py
+│   ├── vol_compression.py  return_skewness.py  ewmac.py
+│   └── my_factor.py           #   Starter template
 ├── strategies/                # Strategy plugins (tracked examples + gitignored private modules)
-│   ├── base.py                #   Strategy, SetupContext, BarContext
+│   ├── base.py                #   Strategy, SetupContext (with .factor()), BarContext
 │   ├── double_ma.py
 │   ├── rsi_mean_reversion.py
 │   ├── cross_sectional_momentum.py
+│   ├── factor_portfolio.py    #   Factor-to-portfolio bridge strategy (CS/TS + vol targeting)
 │   └── my_strategy.py         #   Starter template
 ├── indicators/                # Chart indicator plugins (tracked + gitignored private modules)
 │   ├── base.py                #   Indicator, IndicatorContext, Output

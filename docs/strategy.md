@@ -56,6 +56,7 @@ class MyStrategy(Strategy):
 | `ctx.open/high/low/close/settle/volume/oi(sym)` | `np.ndarray[float64]` | Full-series OI-weighted array, guarded against embedded `NaN` |
 | `ctx.adjusted_ohlc(sym, *, anchor='first')` | `dict[str, np.ndarray]` | Cached roll-adjusted OHLC (`open`, `high`, `low`, `close`, `log_return`) built from physical single-contract returns. `anchor='first'` (default) is strictly causal; `anchor='last'` anchors to the window's final close |
 | `ctx.carry(sym, *, min_months=1, max_months=14)` | `np.ndarray[float64]` | Cached strictly causal annualized near-vs-far log carry (`(ln(P_near) - ln(P_far)) / dt_years`) from `panel.contracts` |
+| `ctx.factor(key, **overrides)` / `ctx.factor_for(key, sym, **overrides)` | `np.ndarray[float64]` | Evaluate and cache any registered factor under `factors/` directly inside a strategy (`(n_symbols, n_bars)` or 1D for `sym`) |
 | `ctx.add_indicator(name, sym, array, *, allow_gaps=False)` | `None` | Registers indicator array and advances `sym`'s warmup to its first non-`NaN` index. Set `allow_gaps=True` to allow internal `NaN` values |
 
 ## `BarContext` API

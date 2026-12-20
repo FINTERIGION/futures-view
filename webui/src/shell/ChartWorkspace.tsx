@@ -54,6 +54,7 @@ export function ChartWorkspace() {
     setChartSeries,
     universe,
     setRunId,
+    setFactorRunId,
     editingProduct,
     setEditingProduct,
   } = useWorkspace()
@@ -116,6 +117,24 @@ export function ChartWorkspace() {
       if (overlayRunId) setRunId(overlayRunId)
     }
   }, [backtestState, lifecycle, queryClient, setRunId, toast, t])
+
+  const factorState = jobs.factor.state
+  useEffect(() => {
+    if (!factorState || !['done', 'error'].includes(factorState.status)) return
+    if (lifecycle.claimAnnouncement(`factor:${factorState.id}`)) {
+      if (factorState.status === 'done') void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      if (factorState.status === 'error') {
+        toast.push({ kind: 'error', title: t('factors.runFailed'), message: factorState.error ?? undefined })
+      } else {
+        toast.push({ kind: 'success', title: t('factors.runFinished') })
+      }
+    }
+    if (factorState.status === 'done') {
+      const fallbackRunId = (factorState.result as { run_id?: string } | undefined)?.run_id ?? null
+      const claimed = lifecycle.claimFactorRun(fallbackRunId)
+      if (claimed) setFactorRunId(claimed)
+    }
+  }, [factorState, lifecycle, queryClient, setFactorRunId, toast, t])
 
   const dataState = jobs.data.state
   useEffect(() => {

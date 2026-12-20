@@ -125,6 +125,65 @@ class BacktestRequest(BaseModel):
         return self
 
 
+class FactorItemIn(BaseModel):
+    key: str = Field(min_length=1, max_length=120)
+    weight: float = Field(default=1.0, allow_inf_nan=False)
+    params: Dict[str, object] = Field(default_factory=dict)
+
+    @field_validator('weight')
+    @classmethod
+    def _nonzero_weight(cls, value: float) -> float:
+        if value == 0.0:
+            raise ValueError('factor weight must be non-zero')
+        return value
+
+
+class FactorEvaluateRequest(BaseModel):
+    """Request payload for ``POST /api/factors/evaluate``."""
+
+    factors: List[FactorItemIn] = Field(min_length=1, max_length=12)
+    symbols: List[str] = Field(min_length=1)
+    start: str
+    end: str
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
+    mode: Literal['cs', 'ts'] = 'cs'
+    preprocess: Literal[
+        'auto', 'rank', 'zscore', 'forecast', 'ts_zscore', 'ts_rank', 'sign', 'raw',
+    ] = 'auto'
+    combine_method: Literal['weighted', 'icir_weighted', 'orthogonal'] = 'weighted'
+    horizons: List[int] = Field(default_factory=lambda: [1, 5, 10, 20], min_length=1, max_length=6)
+    rebalance_days: int = Field(default=5, ge=1, le=60)
+    n_quantiles: int = Field(default=5, ge=2, le=10)
+    weighting: Literal['inv_vol', 'equal'] = 'inv_vol'
+    vol_window: int = Field(default=20, ge=5, le=120)
+    cost_bps: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    buffer: float = Field(default=0.0, ge=0.0, le=0.5, allow_inf_nan=False)
+    ts_threshold: float = Field(default=0.0, ge=0.0, le=2.0, allow_inf_nan=False)
+    check_library_corr: bool = False
+
+    @field_validator('start', 'end')
+    @classmethod
+    def _iso_date(cls, value: str) -> str:
+        try:
+            return datetime.date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
+
+    @field_validator('horizons')
+    @classmethod
+    def _valid_horizons(cls, value: List[int]) -> List[int]:
+        cleaned = sorted({int(h) for h in value})
+        if not cleaned or any(h < 1 or h > 120 for h in cleaned):
+            raise ValueError('horizons must contain integers between 1 and 120')
+        return cleaned
+
+    @model_validator(mode='after')
+    def _window_in_order(self):
+        if self.start > self.end:
+            raise ValueError(f'start {self.start} is after end {self.end}')
+        return self
+
+
 # Alert previews replay the engine up to the latest bar but are not a run:
 # nothing is written to history, and the form does not ask for cash, slippage,
 # or a window. The window still has to be a pair of real dates in order so a

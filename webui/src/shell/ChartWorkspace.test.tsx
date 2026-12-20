@@ -82,7 +82,7 @@ describe('opening a past run from the workspace history tab', () => {
     // Opening a row also prefills the Backtest tab and switches to it, so
     // reaching the next row means going back to History first -- the same
     // thing a user comparing two runs would do.
-    await user.click(screen.getByRole('tab', { name: 'Backtest History' }))
+    await user.click(screen.getByRole('tab', { name: 'History' }))
     const [, , freshRowB] = await screen.findAllByRole('row')
     await user.click(freshRowB)
 
@@ -104,11 +104,11 @@ describe('opening a past run from the workspace history tab', () => {
     renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&tab=runs' })
 
     const [, manyRow, emptyRow] = await screen.findAllByRole('row')
-    const manySymbolsCell = manyRow.querySelectorAll('td')[1]
+    const manySymbolsCell = manyRow.querySelectorAll('td')[2]
     expect(manySymbolsCell).toHaveClass('col-wrap')
     expect(manySymbolsCell.querySelector('.col-wrap-content')).toHaveTextContent(many.join(', '))
 
-    const emptySymbolsCell = emptyRow.querySelectorAll('td')[1]
+    const emptySymbolsCell = emptyRow.querySelectorAll('td')[2]
     expect(emptySymbolsCell).toHaveClass('col-wrap')
     expect(emptySymbolsCell).toHaveTextContent('—')
   })
@@ -285,7 +285,7 @@ describe('the product sidebar', () => {
     renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&tab=backtest' })
     await screen.findByRole('tab', { name: 'Signals' })
     const labels = Array.from(document.querySelectorAll('.bdrawer-tabbar .tab')).map((el) => el.textContent)
-    expect(labels).toEqual(['Backtest', 'Signals', 'Backtest History'])
+    expect(labels).toEqual(['Backtest', 'Factors', 'Signals', 'History'])
   })
 
   it('does not calculate a saved alert when the sidebar universe changes', async () => {

@@ -1,7 +1,15 @@
 import { createContext, useContext } from 'react'
-import type { BarSeries, RollMode } from '../api/types'
+import type {
+  BarSeries,
+  FactorCombineMethod,
+  FactorItemInput,
+  FactorMode,
+  FactorPreprocess,
+  FactorWeighting,
+  RollMode,
+} from '../api/types'
 
-export type DrawerTab = 'alerts' | 'backtest' | 'runs'
+export type DrawerTab = 'alerts' | 'backtest' | 'factors' | 'runs'
 
 export interface BacktestPrefill {
   strategy: string
@@ -22,6 +30,26 @@ export interface AlertPrefill {
   params: Record<string, unknown>
   cash?: number
   start?: string | null
+}
+
+export interface FactorPrefill {
+  factors: FactorItemInput[]
+  symbols?: string[]
+  start?: string
+  end?: string
+  roll_mode?: RollMode
+  mode?: FactorMode
+  preprocess?: FactorPreprocess
+  combine_method?: FactorCombineMethod
+  horizons?: number[]
+  rebalance_days?: number
+  n_quantiles?: number
+  weighting?: FactorWeighting
+  vol_window?: number
+  cost_bps?: number
+  buffer?: number
+  ts_threshold?: number
+  check_library_corr?: boolean
 }
 
 export interface ChartFocusRange {
@@ -51,6 +79,12 @@ export interface WorkspaceState {
 
   runId: string | null
   setRunId: (id: string | null, options?: { openBacktestTab?: boolean }) => void
+
+  factorRunId: string | null
+  setFactorRunId: (id: string | null, options?: { openFactorTab?: boolean }) => void
+
+  showFactorOverlay: boolean
+  setShowFactorOverlay: (v: boolean) => void
 
   drawerTab: DrawerTab
   setDrawerTab: (tab: DrawerTab) => void
@@ -82,6 +116,9 @@ export interface WorkspaceState {
 
   alertPrefill: Sequenced<AlertPrefill> | null
   prefillAlert: (value: AlertPrefill) => void
+
+  factorPrefill: Sequenced<FactorPrefill> | null
+  prefillFactor: (value: FactorPrefill, factorRunId?: string) => void
 }
 
 export const WorkspaceContext = createContext<WorkspaceState | null>(null)

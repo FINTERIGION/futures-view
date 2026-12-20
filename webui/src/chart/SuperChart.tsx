@@ -73,6 +73,9 @@ export function SuperChart() {
     setIndicatorParams,
     runId,
     setRunId,
+    factorRunId,
+    setFactorRunId,
+    showFactorOverlay,
   } = useWorkspace()
 
   const [zoomCommand, setZoomCommand] = useState<ZoomCommand | null>(null)
@@ -138,13 +141,51 @@ export function SuperChart() {
     .map((info, i) => ({ info, error: values[i]?.error ?? null }))
     .filter((e) => e.error !== null)
 
+  const { data: factorRun, error: factorRunError } = useQuery<RunDetail>({
+    queryKey: ['run', factorRunId],
+    queryFn: () => runsApi.get(factorRunId as string),
+    enabled: factorRunId !== null && showFactorOverlay,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (factorRunError instanceof ApiError && factorRunError.status === 404) setFactorRunId(null)
+  }, [factorRunError, setFactorRunId])
+
+  const symbolHasFactor = Boolean(
+    showFactorOverlay &&
+      factorRun?.kind === 'factor' &&
+      factorRun.symbols_with_factor?.includes(chartSymbol),
+  )
+  const { data: factorSeries } = useQuery({
+    queryKey: ['run-factor', factorRunId, chartSymbol],
+    queryFn: () => runsApi.factor(factorRunId as string, chartSymbol),
+    enabled: factorRunId !== null && symbolHasFactor,
+    staleTime: 5 * 60 * 1000,
+  })
+
+  const factorOverlay = useMemo(() => {
+    if (!symbolHasFactor || !factorSeries) return null
+    const name = factorRun?.strategy ?? 'Factor'
+    return {
+      label: `Factor: ${name}`,
+      dates: factorSeries.dates,
+      signal: factorSeries.signal,
+    }
+  }, [symbolHasFactor, factorSeries, factorRun?.strategy])
+
   const subPanes = useMemo(
     () => selected.filter((info) => info.pane === 'sub').map((info) => `ind:${info.key}` as PaneKey),
     [selected],
   )
   const allPanes: PaneKey[] = useMemo(
-    () => [...(showVolume ? (['volume'] as PaneKey[]) : []), ...subPanes.slice(0, MAX_SUB_PANES)],
-    [showVolume, subPanes],
+    () => [
+      ...(showVolume ? (['volume'] as PaneKey[]) : []),
+      ...subPanes.slice(0, MAX_SUB_PANES),
+      ...(factorOverlay ? (['factor:active'] as PaneKey[]) : []),
+    ],
+    [showVolume, subPanes, factorOverlay],
   )
   const hiddenPanes = Math.max(0, subPanes.length - MAX_SUB_PANES)
 
@@ -195,6 +236,14 @@ export function SuperChart() {
     () => (runStart && runEnd ? { start: runStart, end: runEnd } : null),
     [runStart, runEnd],
   )
+  const activeFactorRun = showFactorOverlay && factorRun?.kind === 'factor' ? factorRun : null
+  const factorStart = activeFactorRun?.start ?? null
+  const factorEnd = activeFactorRun?.end ?? null
+  const factorWindow = useMemo(
+    () => (factorStart && factorEnd ? { start: factorStart, end: factorEnd } : null),
+    [factorStart, factorEnd],
+  )
+  const chartWindow = runWindow ?? factorWindow
   const bars = barsData?.bars
   const roll = chartSeries === 'weighted' ? rollData?.roll : undefined
   const signals = price?.signals
@@ -242,12 +291,13 @@ export function SuperChart() {
             panes: allPanes,
             roll,
             signals,
-            window: runWindow,
+            window: chartWindow,
             indicators: layers,
+            factorOverlay,
             labels: tooltipLabels,
           })
         : null,
-    [dark, bars, allPanes, roll, signals, runWindow, layers, tooltipLabels],
+    [dark, bars, allPanes, roll, signals, chartWindow, layers, factorOverlay, tooltipLabels],
   )
 
   // Apply cross-panel zoom request (e.g. clicking a trade row in Backtest Results)
@@ -277,6 +327,18 @@ export function SuperChart() {
     if (!range) return
     dispatchZoom(range, null)
   }, [bars, runWindow, dispatchZoom])
+
+  const focusFactorWindow = useCallback(() => {
+    if (!bars || bars.length === 0 || !factorWindow) return
+    const range = dateWindowToPercent(
+      bars.map((b) => b.date),
+      factorWindow.start,
+      factorWindow.end,
+      10,
+    )
+    if (!range) return
+    dispatchZoom(range, null)
+  }, [bars, factorWindow, dispatchZoom])
 
   const selectRange = useCallback(
     (key: ChartRangeKey) => {
@@ -359,6 +421,8 @@ export function SuperChart() {
       activeIndicators={selected}
       run={run}
       onFocusRunWindow={runWindow && bars && bars.length > 0 ? focusRunWindow : undefined}
+      factorRun={activeFactorRun}
+      onFocusFactorWindow={factorWindow && bars && bars.length > 0 ? focusFactorWindow : undefined}
     />
   )
 
@@ -429,7 +493,11 @@ export function SuperChart() {
   return (
     <div className="chart-area">
       {toolbar}
-      {(Boolean(run && !symbolHasPrice) || failed.length > 0 || starved.length > 0 || hiddenPanes > 0) && (
+      {(Boolean(run && !symbolHasPrice) ||
+        Boolean(activeFactorRun && !symbolHasFactor) ||
+        failed.length > 0 ||
+        starved.length > 0 ||
+        hiddenPanes > 0) && (
         <div className="chart-notices">
           {run && !symbolHasPrice && (
             <div className="hint-banner">
@@ -438,6 +506,17 @@ export function SuperChart() {
               {run.symbols[0] && (
                 <button className="btn btn-sm" onClick={() => setChartSymbol(run.symbols[0])}>
                   {t('workspace.chartThisRunsSymbol', { symbol: run.symbols[0] })}
+                </button>
+              )}
+            </div>
+          )}
+          {activeFactorRun && !symbolHasFactor && (
+            <div className="hint-banner">
+              <Icon name="info" />
+              <span>{t('factors.factorNotOnThisSymbol')}</span>
+              {activeFactorRun.symbols[0] && (
+                <button className="btn btn-sm" onClick={() => setChartSymbol(activeFactorRun.symbols[0])}>
+                  {t('workspace.chartThisRunsSymbol', { symbol: activeFactorRun.symbols[0] })}
                 </button>
               )}
             </div>

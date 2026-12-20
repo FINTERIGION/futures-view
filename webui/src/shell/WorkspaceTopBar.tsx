@@ -13,6 +13,7 @@ const LANGS: { code: string; label: string }[] = [
 
 const SLOT_LABEL_KEY: Record<JobSlot, string> = {
   backtest: 'workspace.tabBacktest',
+  factor: 'workspace.tabFactors',
   data: 'data.title',
   alert: 'workspace.tabAlert',
   dispatch: 'alerts.notify.jobLabel',
@@ -39,7 +40,7 @@ export function WorkspaceTopBar({
     queryFn: alertsApi.getSchedule,
   })
 
-  const activePills = (['backtest', 'data', 'alert', 'dispatch'] as const)
+  const activePills = (['backtest', 'factor', 'data', 'alert', 'dispatch'] as const)
     .map((slot) => ({ slot, state: jobs[slot].state, lost: jobs[slot].lost }))
     .filter((j) => !j.lost && j.state && ['queued', 'running'].includes(j.state.status))
 
@@ -52,7 +53,7 @@ export function WorkspaceTopBar({
       onShowNotify()
       return
     }
-    setDrawerTab(slot === 'backtest' ? 'backtest' : 'alerts')
+    setDrawerTab(slot === 'backtest' ? 'backtest' : slot === 'factor' ? 'factors' : 'alerts')
     setDrawerCollapsed(false)
   }
 

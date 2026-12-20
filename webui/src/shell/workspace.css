@@ -1588,3 +1588,73 @@ button.universe-chip:hover {
     display: none;
   }
 }
+
+/* ---------- Factor workbench (reuses the backtest form language) ---------- */
+
+.factor-row {
+  margin-bottom: 0;
+}
+
+.factor-row + .factor-row {
+  margin-top: 6px;
+}
+
+.field-row > input.factor-weight-input {
+  flex: 0 0 60px;
+  width: 60px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  padding: 0 6px;
+}
+
+.factor-row-params {
+  margin-top: 6px;
+  padding-left: 8px;
+  border-left: 2px solid var(--border);
+}
+
+.form-section .segmented-full {
+  display: flex;
+  width: 100%;
+}
+
+.form-section .segmented-full .segmented-btn {
+  flex: 1 1 0;
+}
+
+.checkbox-row.compact {
+  margin: 4px 0 0;
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+}
+
+.factor-result-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: var(--sp-2);
+}
+
+.factor-result-header .result-context-bar {
+  margin-bottom: 0;
+}
+
+.factor-result-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.factor-chart-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.factor-detail-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}

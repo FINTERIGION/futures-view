@@ -95,12 +95,14 @@ export interface RollPoint {
 // -------------------------------------------------------------------------
 
 export interface SpaceSpec {
-  kind: 'int' | 'float' | 'categorical'
+  kind: 'int' | 'float' | 'categorical' | 'str'
   low?: number
   high?: number
   step?: number | null
   log?: boolean
   choices?: unknown[]
+  max_length?: number
+  allow_empty?: boolean
 }
 
 export interface StrategyInfo {
@@ -120,6 +122,151 @@ export interface StrategyInfo {
    * clashed with another's short name, or a declaration could not be read.
    * Non-empty means the form offers it disabled, with these messages. */
   errors: string[]
+}
+
+export type FactorMode = 'cs' | 'ts'
+export type FactorCombineMethod = 'weighted' | 'icir_weighted' | 'orthogonal'
+export type FactorWeighting = 'inv_vol' | 'equal'
+export type FactorPreprocess = 'auto' | 'rank' | 'zscore' | 'forecast' | 'ts_zscore' | 'ts_rank' | 'sign' | 'raw'
+
+export interface FactorInfo {
+  key: string
+  label: string
+  category: string
+  mode: 'cs' | 'ts' | 'both'
+  direction: number
+  class_name: string
+  module: string
+  file: string
+  docstring: string
+  params: Record<string, unknown>
+  space: Record<string, SpaceSpec>
+  space_error: string | null
+  recommended_symbols?: string[]
+  errors: string[]
+}
+
+export interface FactorItemInput {
+  key: string
+  weight: number
+  params?: Record<string, unknown>
+}
+
+export interface FactorEvaluateParams {
+  factors: FactorItemInput[]
+  symbols: string[]
+  start: string
+  end: string
+  roll_mode?: RollMode
+  mode: FactorMode
+  preprocess?: FactorPreprocess
+  combine_method?: FactorCombineMethod
+  horizons?: number[]
+  rebalance_days?: number
+  n_quantiles?: number
+  weighting?: FactorWeighting
+  vol_window?: number
+  cost_bps?: number
+  buffer?: number
+  ts_threshold?: number
+  check_library_corr?: boolean
+}
+
+export interface FactorDecayRow {
+  horizon: number
+  rank_ic_mean: number | null
+  rank_icir: number | null
+  nw_tstat: number | null
+  ls_ann_return: number | null
+  ls_sharpe: number | null
+}
+
+export interface FactorQuantileRow {
+  quantile: number
+  label: string
+  metrics: Metrics
+  equity: (number | null)[]
+}
+
+export interface FactorYearRow {
+  year: number
+  n_bars: number
+  rank_ic_mean: number | null
+  rank_icir: number | null
+  ann_return: number | null
+  total_return: number | null
+  sharpe_ratio: number | null
+  max_drawdown: number | null
+  avg_coverage: number
+}
+
+export interface FactorComponentStat {
+  key: string
+  label: string
+  weight: number
+  params: Record<string, unknown>
+  rank_ic_mean: number | null
+  rank_icir: number | null
+  ann_return: number | null
+  sharpe_ratio: number | null
+  max_drawdown: number | null
+  ann_turnover: number | null
+}
+
+export interface FactorLibraryCorrRow {
+  key: string
+  label: string
+  category: string
+  signal_corr: number | null
+  ic_corr: number | null
+  redundant: boolean
+}
+
+export interface FactorReport {
+  mode: FactorMode
+  factors: Array<{ key: string; label: string; weight: number; params: Record<string, unknown> }>
+  combine_method: FactorCombineMethod
+  preprocess: FactorPreprocess
+  rebalance_days: number
+  weighting: FactorWeighting
+  vol_window: number
+  cost_bps: number
+  buffer: number
+  ts_threshold?: number
+  summary: Metrics
+  ic_series: {
+    dates: string[]
+    rank_ic: (number | null)[]
+    rolling_ic: (number | null)[]
+    cum_rank_ic: (number | null)[]
+  }
+  decay: FactorDecayRow[]
+  quantiles: FactorQuantileRow[]
+  portfolio: {
+    dates: string[]
+    gross_equity: (number | null)[]
+    net_equity: (number | null)[]
+    gross_metrics: Metrics
+    net_metrics: Metrics
+  }
+  autocorr: Record<string, number | null>
+  coverage_series: number[]
+  by_year: FactorYearRow[]
+  by_symbol: Array<Record<string, unknown>>
+  component_stats: FactorComponentStat[]
+  corr_matrix: {
+    keys: string[]
+    signal_corr: (number | null)[][]
+    ic_corr: (number | null)[][]
+  } | null
+  library_corr: FactorLibraryCorrRow[] | null
+}
+
+export interface FactorSymbolSeries {
+  symbol: string
+  dates: string[]
+  raw: (number | null)[]
+  signal: (number | null)[]
 }
 
 // -------------------------------------------------------------------------
@@ -221,6 +368,18 @@ export interface BacktestConfig {
   roll_mode?: RollMode
   limit_lock_pct?: number
   min_volume?: number
+  mode?: FactorMode
+  preprocess?: FactorPreprocess
+  combine_method?: FactorCombineMethod
+  horizons?: number[]
+  rebalance_days?: number
+  n_quantiles?: number
+  weighting?: FactorWeighting
+  vol_window?: number
+  cost_bps?: number
+  buffer?: number
+  ts_threshold?: number
+  check_library_corr?: boolean
 }
 
 export interface RunSummary {
@@ -245,6 +404,8 @@ export interface RunDetail extends RunSummary {
   trade_logs: TradeLog[]
   deferred: Record<string, number>
   symbols_with_price: string[]
+  factor_report?: FactorReport | null
+  symbols_with_factor?: string[]
 }
 
 export interface RunPrice {

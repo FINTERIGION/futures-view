@@ -31,7 +31,7 @@ from web.config import JOB_LOG_BUFFER, JOB_MAX_WORKERS, JOB_RETENTION
 logger = logging.getLogger('futuresview.web')
 
 _MONITORED_LOGGERS = (
-    'futuresview', 'datafeed', 'core',
+    'futuresview', 'datafeed', 'core', 'factors',
 )
 
 

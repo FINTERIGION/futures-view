@@ -4,7 +4,7 @@ import { nearestCategory } from './align'
 import { lineDash, resolveBarColors, resolveColor } from './indicatorColor'
 import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
 
-export type PaneKey = 'volume' | `ind:${string}`
+export type PaneKey = 'volume' | `ind:${string}` | 'factor:active'
 
 const STATIC_WEIGHT: Record<string, number> = {
   price: 3.2,
@@ -30,6 +30,12 @@ export interface ChartTooltipLabels {
   volume?: string
 }
 
+export interface FactorOverlayLayer {
+  label: string
+  dates: string[]
+  signal: (number | null)[]
+}
+
 export interface SuperChartInput {
   dark: boolean
   bars: Bar[]
@@ -38,6 +44,7 @@ export interface SuperChartInput {
   signals?: { date: string; direction: string }[]
   window?: { start: string; end: string } | null
   indicators?: IndicatorLayer[]
+  factorOverlay?: FactorOverlayLayer | null
   labels?: ChartTooltipLabels
 }
 
@@ -88,6 +95,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
   let indicatorPanes = 0
   const knownPanes = (input.panes ?? []).filter((p): p is PaneKey => {
     if (p === 'volume') return true
+    if (p === 'factor:active') return Boolean(input.factorOverlay)
     if (!p.startsWith('ind:')) return false
     if (layerByKey.get(p.slice(4))?.info.pane !== 'sub') return false
     return ++indicatorPanes <= MAX_SUB_PANES
@@ -186,6 +194,14 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         ...(range?.max != null ? { max: range.max } : {}),
         ...(range?.min == null && range?.max == null ? { scale: true } : {}),
         axisLabel: { formatter: (v: number) => v.toFixed(info.precision) },
+      })
+    }
+    if (pane === 'factor:active') {
+      return valueAxis(dark, {
+        gridIndex: i,
+        splitNumber: 2,
+        scale: true,
+        axisLabel: { formatter: (v: number) => v.toFixed(2) },
       })
     }
     return valueAxis(dark, {
@@ -323,6 +339,35 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         data: volumes,
         barMaxWidth: 6,
       })
+    } else if (pane === 'factor:active' && input.factorOverlay) {
+      const fo = input.factorOverlay
+      const at = new Map(fo.dates.map((d, idx) => [d, idx]))
+      const aligned = dates.map((d) => {
+        const idx = at.get(d)
+        return idx === undefined ? null : fo.signal[idx]
+      })
+      const color = resolveColor(5, dark, 5)
+      series.push({
+        name: fo.label,
+        type: 'line',
+        xAxisIndex: i,
+        yAxisIndex: i,
+        data: aligned,
+        showSymbol: false,
+        lineStyle: { color, width: 1.5 },
+        itemStyle: { color },
+        areaStyle: { color, opacity: 0.08 },
+        tooltip: {
+          valueFormatter: (v: unknown) => (typeof v === 'number' ? v.toFixed(3) : '--'),
+        },
+        markLine: {
+          symbol: 'none',
+          silent: true,
+          lineStyle: { color: ink.axis, type: 'dashed', width: 1, opacity: 0.55 },
+          label: { show: false },
+          data: [{ yAxis: 0 }],
+        },
+      })
     } else if (pane.startsWith('ind:')) {
       const layer = layerByKey.get(pane.slice(4))!
       series.push(...indicatorSeries(layer, i))
@@ -348,6 +393,18 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
   })
 
   const paneTitles = allPanes.flatMap((pane, i) => {
+    if (pane === 'factor:active' && input.factorOverlay) {
+      const topPct = Math.max(0, parseFloat(rects[i].top) - 3.6)
+      return [
+        {
+          text: input.factorOverlay.label,
+          top: `${topPct}%`,
+          left: LEFT + 2,
+          padding: 0,
+          textStyle: { color: ink.secondary, fontSize: 10.5, fontWeight: 'normal' as const },
+        },
+      ]
+    }
     if (!pane.startsWith('ind:')) return []
     const { info, params } = layerByKey.get(pane.slice(4))!
     const args = Object.values(params ?? info.params)

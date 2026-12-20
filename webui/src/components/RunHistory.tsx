@@ -30,28 +30,26 @@ function formatMetric(v: unknown): string {
  * detail view is a full chart panel, and an overlay wide enough to hold it
  * stops reading as one. */
 export function RunHistory({
+  kind,
   onOpen,
   onDeleted,
   openRunId,
+  openFactorRunId,
 }: {
+  kind?: string
   onOpen?: (run: RunSummary) => void
   onDeleted?: (runId: string) => void
   openRunId?: string | null
+  openFactorRunId?: string | null
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const toast = useToast()
-  // The run awaiting confirmation. `window.confirm` used to hold this in the
-  // browser's own modal, which blocks the tab -- including the event stream of
-  // any job still running behind it.
   const [pendingDelete, setPendingDelete] = useState<RunSummary | null>(null)
 
   const { data: runs, isLoading } = useQuery({
-    queryKey: ['runs', 'backtest'],
-    queryFn: () => runsApi.list('backtest'),
-    // Nothing else refreshes this list when a run finishes, and a `running`
-    // row cannot be deleted -- so while one is listed, poll until it lands
-    // rather than leave its Delete button disabled on a stale status.
+    queryKey: ['runs', kind ?? 'all'],
+    queryFn: () => runsApi.list(kind),
     refetchInterval: (query) => (query.state.data?.some((r) => r.status === 'running') ? 3000 : false),
   })
 
@@ -71,6 +69,15 @@ export function RunHistory({
   const openable = (r: RunSummary) => Boolean(onOpen) && r.status === 'done'
 
   const columns: Column<RunSummary>[] = [
+    {
+      key: 'kind',
+      header: t('runs.kind'),
+      render: (r) => (
+        <span className={`badge ${r.kind === 'factor' ? 'badge-accent' : 'badge-neutral'}`}>
+          {r.kind === 'factor' ? t('runs.kindFactorShort') : t('runs.kindBacktestShort')}
+        </span>
+      ),
+    },
     { key: 'strategy', header: t('common.strategy'), render: (r) => r.strategy ?? '—' },
     {
       key: 'symbols',
@@ -98,9 +105,12 @@ export function RunHistory({
     },
     {
       key: 'metric',
-      header: t('backtest.metrics.sharpe_ratio'),
+      header: t('runs.keyMetric'),
       numeric: true,
-      render: (r) => formatMetric(r.metrics?.sharpe_ratio),
+      render: (r) =>
+        r.kind === 'factor'
+          ? `IC ${formatMetric(r.metrics?.rank_ic_mean)} · SR ${formatMetric(r.metrics?.ls_sharpe)}`
+          : formatMetric(r.metrics?.sharpe_ratio),
     },
     { key: 'created', header: t('runs.created'), render: (r) => new Date(r.created_at * 1000).toLocaleString() },
     {
@@ -150,7 +160,12 @@ export function RunHistory({
           if (openable(r)) onOpen?.(r)
         }}
         rowClassName={(r) =>
-          [openRunId === r.id ? 'row-open' : '', openable(r) ? 'row-selectable' : 'row-static'].filter(Boolean).join(' ')
+          [
+            openRunId === r.id || openFactorRunId === r.id ? 'row-open' : '',
+            openable(r) ? 'row-selectable' : 'row-static',
+          ]
+            .filter(Boolean)
+            .join(' ')
         }
         maxHeight={360}
       />

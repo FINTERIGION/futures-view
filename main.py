@@ -4,6 +4,7 @@ FuturesView CLI -- the single entry point for the whole toolkit.
 Usage (from the repo root):
   python main.py data SA CF RB                     # download / rebuild exchange history
   python main.py backtest --strategy double_ma     # run a backtest, write charts + trade log
+  python main.py factor --factors term_structure_carry  # evaluate single or composite factors
   python main.py web                               # serve the browser panel
   python main.py alert                             # update data, check monitors, send alerts
 
@@ -426,6 +427,158 @@ def cmd_alert(args) -> dict:
     return outcome
 
 
+def _print_factor_summary(report: dict, json_path: str | None = None) -> None:
+    sep = '=' * 66
+    s = report['summary']
+    mode_label = 'Cross-Sectional (CS)' if report['mode'] == 'cs' else 'Time-Series (TS)'
+    fac_label = ', '.join(
+        f"{f['key']}({f['weight']:g})" for f in report['factors']
+    )
+
+    def _fmt(v, fmt='.4f', suffix=''):
+        if v is None:
+            return 'N/A'
+        return f'{v:{fmt}}{suffix}'
+
+    extra_cfg = f', ts_threshold={report["ts_threshold"]:g}' if report.get('mode') == 'ts' and (report.get('ts_threshold') or 0.0) > 0 else ''
+    lines = [
+        sep,
+        f'  Factor Evaluation Summary  [{mode_label}]',
+        f'  Factors  : {fac_label}  (combine={report["combine_method"]}, weighting={report["weighting"]}{extra_cfg})',
+        sep,
+        f"  Primary Horizon     : {s.get('primary_horizon')} d",
+        f"  RankIC Mean         : {_fmt(s.get('rank_ic_mean')):>12}",
+        f"  RankIC IR           : {_fmt(s.get('rank_icir')):>12}",
+        f"  Newey-West t-stat   : {_fmt(s.get('nw_tstat'), '.2f'):>12}",
+        f"  IC Win Rate         : {_fmt(s.get('rank_ic_win_rate'), '.2f', '%'):>12}",
+        f"  Net Ann. Return     : {_fmt(s.get('ls_ann_return'), '.2f', '%'):>12}",
+        f"  Net Sharpe          : {_fmt(s.get('ls_sharpe'), '.3f'):>12}",
+        f"  Max Drawdown        : {_fmt(s.get('ls_max_drawdown'), '.2f', '%'):>12}",
+        f"  Monotonicity        : {_fmt(s.get('monotonicity'), '.3f'):>12}",
+        f"  Annual Turnover     : {_fmt(s.get('ann_turnover'), '.2f', 'x'):>12}",
+        *(
+            [
+                f"  Active Position %   : {_fmt(s.get('active_pct'), '.1f', '%'):>12}"
+                f"  (Long {_fmt(s.get('long_pct'), '.1f', '%')} / Short {_fmt(s.get('short_pct'), '.1f', '%')} / Flat {_fmt(s.get('flat_pct'), '.1f', '%')})"
+            ]
+            if report.get('mode') == 'ts' and s.get('active_pct') is not None
+            else []
+        ),
+        f"  Avg Coverage        : {_fmt(s.get('avg_coverage'), '.1f'):>12} symbols",
+        sep,
+        '  Decay by Horizon:',
+    ]
+    for row in report.get('decay') or []:
+        lines.append(
+            f"    H={row['horizon']:>3d}d  RankIC={_fmt(row['rank_ic_mean']):>8}  "
+            f"ICIR={_fmt(row['rank_icir'], '.3f'):>7}  NW-t={_fmt(row['nw_tstat'], '.2f'):>6}  "
+            f"NetRet={_fmt(row['ls_ann_return'], '.2f', '%'):>9}  Sharpe={_fmt(row['ls_sharpe'], '.3f'):>7}"
+        )
+    if report.get('quantiles'):
+        lines.append(sep)
+        lines.append('  Quantile Annualized Returns:')
+        for q in report['quantiles']:
+            qm = q['metrics']
+            lines.append(
+                f"    {q['label']:<4}  AnnRet={_fmt(qm.get('annualized_return'), '.2f', '%'):>9}  "
+                f"Sharpe={_fmt(qm.get('sharpe_ratio'), '.3f'):>7}  MaxDD={_fmt(qm.get('max_drawdown'), '.2f', '%'):>8}"
+            )
+    if report.get('by_year'):
+        lines.append(sep)
+        lines.append('  By Year:')
+        for yr in report['by_year']:
+            lines.append(
+                f"    {yr['year']}  RankIC={_fmt(yr['rank_ic_mean']):>8}  "
+                f"NetRet={_fmt(yr['ann_return'], '.2f', '%'):>9}  "
+                f"Sharpe={_fmt(yr['sharpe_ratio'], '.3f'):>7}  Cov={yr['avg_coverage']:>4.1f}"
+            )
+    if report.get('library_corr'):
+        lines.append(sep)
+        lines.append('  Library Correlation / Redundancy Check:')
+        for row in report['library_corr'][:10]:
+            flag = ' [REDUNDANT]' if row.get('redundant') else ''
+            lines.append(
+                f"    {row['key']:<24} sig_corr={_fmt(row['signal_corr'], '.3f'):>7}  "
+                f"ic_corr={_fmt(row['ic_corr'], '.3f'):>7}{flag}"
+            )
+    if json_path:
+        lines.append(sep)
+        lines.append(f'  Report JSON         : {json_path}')
+    lines.append(sep)
+    logger.info('\n'.join(lines))
+
+
+def cmd_factor(args) -> dict:
+    import json
+
+    from core.factor_eval import run_factor_evaluation
+    from core.market import build_market_data
+    from core.params import parse_param_value
+    from datafeed.data_manager import DataManager
+    from factors import parse_factor_spec, validate_factor_spec
+    from web.serialize import jsonable
+
+    symbols = require_products(args.symbols)
+    raw_spec = ','.join(args.factors)
+    items = parse_factor_spec(raw_spec)
+
+    # Apply --param overrides: `factor_key.param=val` or (single factor) `param=val`
+    for raw_p in args.param or []:
+        name, val = parse_param_value(raw_p)
+        if '.' in name:
+            fkey, pname = name.split('.', 1)
+            matched = [it for it in items if it['key'] == fkey]
+            if not matched:
+                raise ValueError(f'Unknown factor prefix {fkey!r} in --param {raw_p!r}')
+            for it in matched:
+                it['params'][pname] = val
+        elif len(items) == 1:
+            items[0]['params'][name] = val
+        else:
+            raise ValueError(
+                f'Ambiguous --param {raw_p!r} with multiple factors; prefix as factor_key.param=value'
+            )
+
+    validated = validate_factor_spec(items)
+
+    logger.info('[1/2] Loading market data (%d products, roll=%s) ...', len(symbols), args.roll_mode)
+    dm = DataManager(symbols=symbols, update=args.update_data)
+    universe = dm.get_universe_bundle(
+        start_date=args.start, end_date=args.end, roll_mode=args.roll_mode,
+    )
+    market = build_market_data(universe)
+
+    logger.info('[2/2] Running %s factor evaluation ...', args.mode.upper())
+    outcome = run_factor_evaluation(
+        market,
+        validated,
+        mode=args.mode,
+        preprocess=args.preprocess,
+        combine_method=args.combine,
+        horizons=args.horizons,
+        rebalance_days=args.rebalance,
+        n_quantiles=args.quantiles,
+        weighting=args.weighting,
+        vol_window=args.vol_window,
+        cost_bps=args.cost_bps,
+        buffer=args.buffer,
+        ts_threshold=args.ts_threshold,
+        check_library_corr=args.check_corr,
+    )
+
+    json_path = None
+    if args.save_json:
+        os.makedirs(args.results_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        tag = validated[0]['key'] if len(validated) == 1 else f'composite_{len(validated)}'
+        json_path = os.path.join(args.results_dir, f'factor_{tag}_{args.mode}_{ts}.json')
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump(jsonable(outcome['report']), f, indent=2)
+
+    _print_factor_summary(outcome['report'], json_path=json_path)
+    return outcome
+
+
 # ---------------------------------------------------------------------
 # argparse wiring
 # ---------------------------------------------------------------------
@@ -484,6 +637,18 @@ def _non_negative_volume(value: str) -> float:
             f'min-volume must be greater than or equal to 0, got {value!r}'
         )
     return vol
+
+
+def _ts_threshold_value(value: str) -> float:
+    try:
+        thresh = float(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f'ts-threshold must be a number, got {value!r}') from e
+    if not math.isfinite(thresh) or not (0.0 <= thresh <= 2.0):
+        raise argparse.ArgumentTypeError(
+            f'ts-threshold must be in [0, 2], got {value!r}'
+        )
+    return thresh
 
 
 def _add_data_args(p) -> None:
@@ -553,6 +718,45 @@ def _parse_args(argv=None) -> argparse.Namespace:
         help='Skip exchange data refresh and evaluate from local CSVs.',
     )
     p.set_defaults(func=cmd_alert)
+
+    from factors import discover_factors
+
+    factor_names = sorted(discover_factors(errors={}))
+    p = sub.add_parser('factor', help='Evaluate single or composite CTA factors (CS or TS mode).')
+    p.add_argument(
+        '--factors', nargs='+', required=True, metavar='KEY[:WEIGHT]',
+        help=f'Factor key(s) with optional weight (e.g. vol_adj_momentum:1 term_structure_carry:1). '
+             f'Discovered: {", ".join(factor_names)}',
+    )
+    p.add_argument('--symbols', nargs='+', default=list(DEFAULT_SYMBOLS),
+                    help=f'Products to load (default: {" ".join(DEFAULT_SYMBOLS)})')
+    p.add_argument('--start', default=DEFAULT_START, help="Start date 'YYYY-MM-DD'")
+    p.add_argument('--end', default=DEFAULT_END, help="End date 'YYYY-MM-DD'")
+    p.add_argument('--roll-mode', choices=('calendar', 'oi'), default='calendar')
+    p.add_argument('--mode', choices=('cs', 'ts'), default='cs',
+                    help="Evaluation mode: 'cs' (cross-sectional) or 'ts' (time-series)")
+    p.add_argument('--preprocess', choices=('auto', 'rank', 'zscore', 'forecast', 'ts_zscore', 'ts_rank', 'sign', 'raw'),
+                    default='auto')
+    p.add_argument('--combine', choices=('weighted', 'icir_weighted', 'orthogonal'), default='weighted',
+                    help='Multi-factor combination method')
+    p.add_argument('--horizons', nargs='+', type=int, default=[1, 5, 10, 20],
+                    help='Forward return horizons in trading days (default: 1 5 10 20)')
+    p.add_argument('--rebalance', type=int, default=5, help='Rebalance period in trading days (default: 5)')
+    p.add_argument('--quantiles', type=int, default=5, help='Number of quantile buckets (default: 5)')
+    p.add_argument('--weighting', choices=('inv_vol', 'equal'), default='inv_vol')
+    p.add_argument('--vol-window', type=int, default=20, help='EWMA volatility span (default: 20)')
+    p.add_argument('--cost-bps', type=float, default=2.0, help='One-way transaction cost estimate in bps (default: 2.0)')
+    p.add_argument('--buffer', type=float, default=0.0, help='Turnover hysteresis buffer in [0, 0.5] (default: 0)')
+    p.add_argument('--ts-threshold', type=_ts_threshold_value, default=0.0,
+                    help='TS neutral/flat deadzone in [0, 2]: |signal| <= threshold stays flat (default: 0)')
+    p.add_argument('--param', action='append', metavar='[FACTOR.]NAME=VALUE',
+                    help='Override one factor param; repeatable.')
+    p.add_argument('--check-corr', action='store_true',
+                    help='Check correlation and redundancy against all registered factors')
+    p.add_argument('--update-data', action='store_true')
+    p.add_argument('--save-json', action='store_true', help='Save full JSON report to --results-dir')
+    p.add_argument('--results-dir', default=DEFAULT_RESULTS_DIR)
+    p.set_defaults(func=cmd_factor)
 
     return parser.parse_args(argv)
 

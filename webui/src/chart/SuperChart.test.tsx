@@ -30,7 +30,7 @@ vi.mock('../api/endpoints', () => ({
     listChannels: vi.fn().mockResolvedValue([]),
     listDeliveries: vi.fn().mockResolvedValue([]),
   },
-  runsApi: { list: vi.fn(), get: vi.fn(), price: vi.fn(), remove: vi.fn() },
+  runsApi: { list: vi.fn(), get: vi.fn(), price: vi.fn(), factor: vi.fn(), remove: vi.fn() },
   jobsApi: { get: vi.fn(), cancel: vi.fn(), streamUrl: (id: string) => `/api/jobs/${id}/stream` },
   indicatorsApi: { list: vi.fn(), get: vi.fn(), values: vi.fn(), reload: vi.fn() },
 }))
@@ -367,7 +367,7 @@ describe('switching bottom drawer tabs', () => {
     expect(countAfterLoad).toBeGreaterThan(0)
 
     await user.click(screen.getByRole('tab', { name: 'Signals' }))
-    await user.click(screen.getByRole('tab', { name: 'Backtest History' }))
+    await user.click(screen.getByRole('tab', { name: 'History' }))
     await user.click(screen.getByRole('tab', { name: 'Backtest' }))
 
     expect(seenOptions.length).toBe(countAfterLoad)
@@ -501,5 +501,58 @@ describe('contract series switcher, indicator search, and direct download', () =
     await user.click(within(rangeGroup).getByRole('button', { name: 'All' }))
     expect(lastZoomCommand).toMatchObject({ start: 0, end: 100 })
     expect(seenOptions.length).toBe(optionsBeforeHover)
+  })
+
+  it('shows a matching factor overlay pill in ChartToolbar with symbol switcher, window focus, and hide button', async () => {
+    const user = userEvent.setup()
+    localStorage.setItem('ft.showFactorOverlay', 'true')
+    vi.mocked(productsApi.bars).mockResolvedValue({
+      symbol: 'SA',
+      bars: [
+        { date: '2024-01-02', open: 1000, high: 1020, low: 990, close: 1010, settle: 1010, oi: 5000, volume: 12500 },
+        { date: '2024-06-03', open: 1010, high: 1050, low: 1005, close: 1040, settle: 1040, oi: 5200, volume: 25000 },
+        { date: '2025-01-06', open: 1040, high: 1080, low: 1030, close: 1060, settle: 1060, oi: 5500, volume: 30000 },
+      ],
+    })
+    vi.mocked(runsApi.get).mockResolvedValue({
+      id: 'factor-1',
+      kind: 'factor',
+      created_at: 1700000000,
+      strategy: 'vol_adj_momentum',
+      symbols: ['SA', 'RB'],
+      start: '2024-01-02',
+      end: '2024-06-03',
+      cash: null,
+      slippage: null,
+      status: 'done',
+      params: {},
+      metrics: {},
+      error: null,
+      equity_records: [],
+      trade_logs: [],
+      deferred: {},
+      symbols_with_price: [],
+      factor_report: null,
+      symbols_with_factor: ['SA', 'RB'],
+    })
+    vi.mocked(runsApi.factor).mockResolvedValue({
+      symbol: 'SA',
+      dates: ['2024-01-02', '2024-06-03'],
+      raw: [0.5, 1.1],
+      signal: [0.4, 0.9],
+    })
+
+    renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&frun=factor-1' })
+
+    const focusBtn = await screen.findByRole('button', { name: 'Focus factor evaluation window on chart' })
+    expect(screen.getByRole('combobox', { name: 'Switch charted symbol in this factor run' })).toHaveValue('SA')
+    expect(screen.getByTestId('chart')).toHaveAttribute('data-panes', '3')
+
+    await user.click(focusBtn)
+    expect(lastZoomCommand).not.toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Hide factor' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Hide factor' })).toBeNull())
+    expect(screen.getByTestId('chart')).toHaveAttribute('data-panes', '2')
   })
 })

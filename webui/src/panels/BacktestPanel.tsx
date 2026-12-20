@@ -170,7 +170,11 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
   }, [job.state, lifecycle, queryClient, setRunId, toast, t])
 
   const anyJobActive =
-    jobs.backtest.isActive || jobs.data.isActive || jobs.alert.isActive || jobs.dispatch.isActive
+    jobs.backtest.isActive ||
+    jobs.factor.isActive ||
+    jobs.data.isActive ||
+    jobs.alert.isActive ||
+    jobs.dispatch.isActive
 
   const canRun =
     !submitting &&

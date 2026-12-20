@@ -27,6 +27,7 @@ strategies/*
 !strategies/rsi_mean_reversion.py
 !strategies/my_strategy.py
 !strategies/cross_sectional_momentum.py
+!strategies/factor_portfolio.py
 
 # Private indicators: same deal as strategies above
 indicators/*
@@ -46,3 +47,16 @@ indicators/*
 !indicators/obv.py
 !indicators/oi.py
 !indicators/my_indicator.py
+
+# Private factors: ignore custom modules; keep base + tracked CTA factors
+factors/*
+!factors/__init__.py
+!factors/base.py
+!factors/vol_adj_momentum.py
+!factors/term_structure_carry.py
+!factors/basis_momentum.py
+!factors/oi_inflow.py
+!factors/vol_compression.py
+!factors/return_skewness.py
+!factors/ewmac.py
+!factors/my_factor.py

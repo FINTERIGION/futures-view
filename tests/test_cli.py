@@ -93,3 +93,21 @@ def test_plotter_handles_empty_equity_records_without_crashing(tmp_path):
     saved = plotter.plot_all()
     assert isinstance(saved, dict)
 
+
+def test_factor_cli_parses_and_validates_ts_threshold():
+    args_default = main._parse_args(['factor', '--factors', 'ewmac', '--mode', 'ts'])
+    assert args_default.ts_threshold == 0.0
+
+    args = main._parse_args(['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', '0.5'])
+    assert args.mode == 'ts'
+    assert args.ts_threshold == pytest.approx(0.5)
+
+    for bad_argv in (
+        ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', '-0.1'],
+        ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', '2.5'],
+        ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', 'nan'],
+        ['factor', '--factors', 'ewmac', '--mode', 'ts', '--ts-threshold', 'inf'],
+    ):
+        with pytest.raises(SystemExit):
+            main._parse_args(bad_argv)
+

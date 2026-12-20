@@ -8,6 +8,7 @@ import { useDrawerResize } from './useDrawerResize'
 import { useWorkspace, type DrawerTab } from './workspaceStore'
 
 const AlertPanel = lazy(() => import('../panels/AlertPanel').then((m) => ({ default: m.AlertPanel })))
+const FactorPanel = lazy(() => import('../panels/FactorPanel').then((m) => ({ default: m.FactorPanel })))
 const HistoryPanel = lazy(() => import('../panels/HistoryPanel').then((m) => ({ default: m.HistoryPanel })))
 
 export function BottomDrawer() {
@@ -22,6 +23,7 @@ export function BottomDrawer() {
     drawerHeight,
     setDrawerHeight,
     backtestPrefill,
+    factorPrefill,
   } = useWorkspace()
   const { onPointerDown, onHandleKeyDown } = useDrawerResize(drawerHeight, (next) => {
     if (drawerMaximized) setDrawerMaximized(false)
@@ -30,6 +32,7 @@ export function BottomDrawer() {
 
   const tabs: TabItem[] = [
     { key: 'backtest', label: t('workspace.tabBacktest') },
+    { key: 'factors', label: t('workspace.tabFactors') },
     { key: 'alerts', label: t('workspace.tabAlert') },
     { key: 'runs', label: t('workspace.tabRuns') },
   ]
@@ -102,7 +105,7 @@ export function BottomDrawer() {
           </button>
         </div>
       </div>
-      <div className={`bdrawer-body${drawerTab === 'backtest' ? ' is-split' : ''}`}>
+      <div className={`bdrawer-body${drawerTab === 'backtest' || drawerTab === 'factors' ? ' is-split' : ''}`}>
         {drawerTab === 'backtest' && <BacktestPanel key={backtestPrefill?.seq ?? 0} prefill={backtestPrefill?.value} />}
         {drawerTab !== 'backtest' && (
           <Suspense
@@ -112,6 +115,7 @@ export function BottomDrawer() {
               </div>
             }
           >
+            {drawerTab === 'factors' && <FactorPanel key={factorPrefill?.seq ?? 0} prefill={factorPrefill?.value} />}
             {drawerTab === 'alerts' && <AlertPanel />}
             {drawerTab === 'runs' && <HistoryPanel />}
           </Suspense>

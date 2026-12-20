@@ -31,7 +31,7 @@ web = [
 # non-package top-level directories (tests, webui, docs, data, cache, results)
 # out, which is what the explicit list was buying.
 [tool.setuptools.packages.find]
-include = ["core*", "datafeed*", "strategies*", "indicators*", "web*"]
+include = ["core*", "datafeed*", "strategies*", "indicators*", "factors*", "web*"]
 
 # The product registry is data, not code, so nothing sweeps it into the wheel on
 # its own. `datafeed.products` reads it at *import* time, so a wheel without it

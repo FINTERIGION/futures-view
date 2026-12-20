@@ -8,11 +8,12 @@ import {
   type BacktestPrefill,
   type ChartFocusRange,
   type DrawerTab,
+  type FactorPrefill,
   type Sequenced,
   type WorkspaceState,
 } from './workspaceStore'
 
-const DRAWER_TABS: DrawerTab[] = ['alerts', 'backtest', 'runs']
+const DRAWER_TABS: DrawerTab[] = ['alerts', 'backtest', 'factors', 'runs']
 const SERIES_RE = /^(weighted|main|main_adj|m(0[1-9]|1[0-2]))$/
 
 function parseBarSeries(raw: string | null): BarSeries | null {
@@ -54,6 +55,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [drawerHeight, setDrawerHeight] = useStickyState('drawerHeight', 360)
   const [sidebarOpen, setSidebarOpen] = useStickyState('sidebarOpen', true)
   const [showVolume, setShowVolume] = useStickyState('showVolume', true)
+  const [showFactorOverlay, setShowFactorOverlay] = useStickyState('showFactorOverlay', true)
   const [indicators, setIndicators] = useStickyState<string[]>('indicators', [])
   const [indicatorParamsRaw, setIndicatorParamsRaw] = useStickyState<Record<string, Record<string, unknown>>>(
     'indicatorParams',
@@ -110,6 +112,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   )
 
   const runId = searchParams.get('run')
+  const factorRunId = searchParams.get('frun')
 
   useEffect(() => {
     setSearchParams(
@@ -201,6 +204,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
   )
 
+  const setFactorRunId = useCallback(
+    (id: string | null, options?: { openFactorTab?: boolean }) => {
+      if (options?.openFactorTab) {
+        setStickyDrawerTab('factors')
+        setDrawerCollapsed(false)
+      }
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (id) next.set('frun', id)
+          else next.delete('frun')
+          if (options?.openFactorTab) next.set('tab', 'factors')
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
+  )
+
   const setDrawerTab = useCallback(
     (tab: DrawerTab) => {
       setStickyDrawerTab(tab)
@@ -258,6 +281,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
   )
 
+  const [factorPrefill, setFactorPrefill] = useState<Sequenced<FactorPrefill> | null>(null)
+
+  const prefillFactor = useCallback(
+    (value: FactorPrefill, targetFactorRunId?: string) => {
+      setFactorPrefill((p) => ({ seq: (p?.seq ?? 0) + 1, value }))
+      if (value.symbols?.[0]) setStickyChartSymbol(value.symbols[0])
+      if (value.symbols) setUniverse(value.symbols)
+      setStickyDrawerTab('factors')
+      setDrawerCollapsed(false)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (value.symbols?.[0]) next.set('symbol', value.symbols[0])
+          next.set('tab', 'factors')
+          if (targetFactorRunId) next.set('frun', targetFactorRunId)
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setStickyChartSymbol, setUniverse, setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
+  )
+
   const value = useMemo<WorkspaceState>(
     () => ({
       chartSymbol,
@@ -271,6 +317,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toggleUniverse,
       runId,
       setRunId,
+      factorRunId,
+      setFactorRunId,
+      showFactorOverlay,
+      setShowFactorOverlay,
       drawerTab,
       setDrawerTab,
       drawerCollapsed,
@@ -294,6 +344,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       prefillBacktest,
       alertPrefill,
       prefillAlert,
+      factorPrefill,
+      prefillFactor,
     }),
     [
       chartSymbol,
@@ -307,6 +359,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       toggleUniverse,
       runId,
       setRunId,
+      factorRunId,
+      setFactorRunId,
+      showFactorOverlay,
+      setShowFactorOverlay,
       drawerTab,
       setDrawerTab,
       drawerCollapsed,
@@ -329,6 +385,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       prefillBacktest,
       alertPrefill,
       prefillAlert,
+      factorPrefill,
+      prefillFactor,
     ],
   )
 

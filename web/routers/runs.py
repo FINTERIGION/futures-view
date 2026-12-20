@@ -43,7 +43,23 @@ def get_run(run_id: str):
     out['trade_logs'] = jsonable(artifact.get('trade_logs', []))
     out['deferred'] = jsonable(artifact.get('deferred', {}))
     out['symbols_with_price'] = sorted((artifact.get('price') or {}).keys())
+    if row.get('kind') == 'factor':
+        out['factor_report'] = jsonable(artifact.get('factor_report'))
+        out['symbols_with_factor'] = sorted((artifact.get('series_by_symbol') or {}).keys())
     return out
+
+
+@router.get('/{run_id}/factor/{symbol}')
+def get_run_factor_series(run_id: str, symbol: str):
+    row = store.get_run(run_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f'Unknown run {run_id!r}')
+    artifact = store.get_artifact(run_id) or {}
+    sym = symbol.upper()
+    series = (artifact.get('series_by_symbol') or {}).get(sym)
+    if series is None:
+        raise HTTPException(status_code=404, detail=f'No factor series for {symbol!r} in run {run_id!r}')
+    return jsonable({'symbol': sym, **series})
 
 
 @router.get('/{run_id}/price/{symbol}')
