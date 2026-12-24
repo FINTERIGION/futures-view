@@ -34,6 +34,7 @@ import http.client
 import io
 import json
 import logging
+import math
 import os
 import re
 import tempfile
@@ -83,6 +84,22 @@ _REFETCH_TAIL_DAYS = 3
 
 class NoDataForDate(Exception):
     """The exchange has no bars for this calendar day (weekend or holiday)."""
+
+
+class UnsettledDataForDate(Exception):
+    """The exchange returned an intraday/pre-close payload without closing prices."""
+
+
+def _has_positive_number(value) -> bool:
+    """Return True when ``value`` parses to a finite positive float."""
+    text = _text(value).strip().replace(',', '')
+    if not text:
+        return False
+    try:
+        num = float(text)
+    except ValueError:
+        return False
+    return math.isfinite(num) and num > 0
 
 
 # --------------------------------------------------------------------------
@@ -646,6 +663,25 @@ class _DailyFileSource(ExchangeSource):
                     time.sleep(self._throttle)
                     day += timedelta(days=1)
                     continue
+                except UnsettledDataForDate:
+                    # Intraday / pre-close payload (contracts listed, no closing
+                    # prices yet): never cache it and never mark it as a holiday
+                    # in ``no_data``. If a settled past date ever comes back
+                    # unsettled, surface it in ``failures`` so callers retry.
+                    if settled:
+                        self.failures.append(key)
+                        logger.warning(
+                            '%s %s returned unsettled data (no closing prices); skipped.',
+                            self.exchange, key,
+                        )
+                    else:
+                        logger.info(
+                            '%s %s session not closed yet (no closing prices); skipped.',
+                            self.exchange, key,
+                        )
+                    time.sleep(self._throttle)
+                    day += timedelta(days=1)
+                    continue
                 except Exception as exc:               # noqa: BLE001 -- retry next run
                     self.failures.append(key)
                     logger.warning(
@@ -750,8 +786,21 @@ class _ShfeSource(_DailyFileSource):
     def _fetch_day(self, day: date) -> bytes:
         payload = _http_bytes(_SHFE_URL.format(day=day), _SHFE_HEADERS)
         body = json.loads(payload.decode('utf-8'))
-        if not body.get('o_curinstrument'):
+        instruments = body.get('o_curinstrument') or []
+        if not instruments:
             raise NoDataForDate(day.isoformat())
+        # During the night session or before day-session close, SHFE serves a
+        # populated ``o_curinstrument`` list whose ``CLOSEPRICE`` and
+        # ``SETTLEMENTPRICE`` fields are all empty strings. Caching that would
+        # permanently freeze a zero-bar day once the refetch tail moves past it.
+        has_close = any(
+            str(raw.get('PRODUCTID') or '').strip().endswith('_f')
+            and str(raw.get('DELIVERYMONTH') or '').strip().isdigit()
+            and _has_positive_number(raw.get('CLOSEPRICE'))
+            for raw in instruments
+        )
+        if not has_close:
+            raise UnsettledDataForDate(day.isoformat())
         return payload
 
     def _extract(self, payload: dict, day: date) -> List[dict]:
@@ -957,11 +1006,14 @@ class _DceSource(_DailyFileSource):
             },
         )
         rows = body.get('data') or []
-        if not any(
-            _DCE_ANY_CONTRACT.match(str(row.get('contractId') or '').strip())
-            for row in rows
-        ):
+        contract_rows = [
+            row for row in rows
+            if _DCE_ANY_CONTRACT.match(str(row.get('contractId') or '').strip())
+        ]
+        if not contract_rows:
             raise NoDataForDate(day.isoformat())
+        if not any(_has_positive_number(row.get('close')) for row in contract_rows):
+            raise UnsettledDataForDate(day.isoformat())
         return json.dumps(body, ensure_ascii=False).encode('utf-8')
 
     def _extract(self, payload: dict, day: date) -> List[dict]:

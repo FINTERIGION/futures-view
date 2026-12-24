@@ -23,6 +23,7 @@ from datafeed.products import PRODUCTS, parse_product
 from datafeed.roll_calendar import parse_contract_expiry
 from datafeed.sources import (
     NoDataForDate,
+    UnsettledDataForDate,
     _clean_contract_bars,
     _DailyFileSource,
     _DceAuth,
@@ -143,6 +144,23 @@ def test_shfe_trading_day_is_not_mistaken_for_a_holiday(tmp_path, monkeypatch):
     assert src._fetch_day(date(2026, 8, 28)) == payload
 
 
+def test_shfe_pre_close_payload_with_blank_closes_raises_unsettled(tmp_path, monkeypatch):
+    """During the night session / before close, SHFE serves rows with empty CLOSEPRICE."""
+    pre_close = json.dumps({
+        'o_curinstrument': [
+            {'PRODUCTID': 'cu_f', 'DELIVERYMONTH': '2610', 'OPENPRICE': 110010,
+             'HIGHESTPRICE': 110510, 'LOWESTPRICE': 109900, 'CLOSEPRICE': '',
+             'SETTLEMENTPRICE': '', 'VOLUME': 5635, 'OPENINTEREST': 71516},
+            {'PRODUCTID': 'rb_f', 'DELIVERYMONTH': '2610', 'OPENPRICE': 3100,
+             'CLOSEPRICE': '', 'SETTLEMENTPRICE': '', 'VOLUME': 100, 'OPENINTEREST': 1000},
+        ],
+    }).encode('utf-8')
+    monkeypatch.setattr(sources, '_http_bytes', lambda *a, **k: pre_close)
+    src = make_source(_ShfeSource, 'RB', tmp_path)
+    with pytest.raises(UnsettledDataForDate):
+        src._fetch_day(date(2026, 9, 30))
+
+
 def test_shfe_empty_prices_survive_as_nan(tmp_path):
     src = make_source(_ShfeSource, 'RB', tmp_path)
     rows = src._extract(shfe_payload(), date(2026, 8, 28))
@@ -191,6 +209,17 @@ def test_dce_trading_day_is_not_mistaken_for_a_holiday(tmp_path, monkeypatch):
     src = make_source(_DceSource, 'C', tmp_path)
     monkeypatch.setattr(src, '_call', lambda *a, **k: dce_payload())
     assert src._fetch_day(date(2026, 1, 5))
+
+
+def test_dce_pre_close_payload_with_blank_closes_raises_unsettled(tmp_path, monkeypatch):
+    src = make_source(_DceSource, 'C', tmp_path)
+    pre_close = {'success': True, 'code': 200, 'data': [
+        {'contractId': 'c2601', 'open': '2251', 'high': '2271', 'low': '2245',
+         'close': '', 'clearPrice': '', 'volumn': 100, 'openInterest': 500},
+    ]}
+    monkeypatch.setattr(src, '_call', lambda *a, **k: pre_close)
+    with pytest.raises(UnsettledDataForDate):
+        src._fetch_day(date(2026, 9, 30))
 
 
 # --------------------------------------------------------------------------
@@ -756,6 +785,42 @@ def test_unsettled_no_data_day_is_not_permanently_blacklisted(tmp_path, monkeypa
     src.sync()
     cal = src._read_calendar()
     assert TODAY.isoformat() not in cal.get('no_data', [])
+
+
+def test_unsettled_payload_is_never_cached_or_blacklisted(tmp_path):
+    """Pre-close payloads must not be written to disk or added to ``no_data``;
+    recent days skip quietly while settled historical days record a failure."""
+    old_day = _early_weekdays(1)[0]
+    recent_day = _recent_weekday()
+
+    class _UnsettledStub(_DailyFileSource):
+        exchange = 'STUB_UNSETTLED'
+        prefix = 'stub'
+        throttle = 0.0
+
+        def _fetch_day(self, day):
+            if day in (old_day, recent_day):
+                raise UnsettledDataForDate(day.isoformat())
+            raise NoDataForDate(day.isoformat())
+
+        def _extract(self, payload, day):
+            return []
+
+    src = _UnsettledStub(
+        symbol='RB',
+        meta={'exchange': 'STUB_UNSETTLED', 'start_year': TODAY.year},
+        cache_dir=str(tmp_path),
+    )
+    refreshed = src.sync()
+    cal = src._read_calendar()
+    assert refreshed == []
+    assert not os.path.exists(src.cache_path(recent_day))
+    assert not os.path.exists(src.cache_path(old_day))
+    assert recent_day.isoformat() not in cal.get('no_data', [])
+    assert old_day.isoformat() not in cal.get('no_data', [])
+    assert recent_day.isoformat() not in src.failures
+    if old_day < TODAY - timedelta(days=sources._REFETCH_TAIL_DAYS):
+        assert old_day.isoformat() in src.failures
 
 
 def test_daily_source_fingerprint_changes_when_earlier_day_is_backfilled(tmp_path):
