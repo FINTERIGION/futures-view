@@ -470,6 +470,18 @@ class AlertDispatchRequest(BaseModel):
     channel_ids: Optional[List[str]] = None
 
 
+class BatchDeleteRunsRequest(BaseModel):
+    ids: List[str] = Field(min_length=1, max_length=200)
+
+    @field_validator('ids')
+    @classmethod
+    def _non_empty_ids(cls, value: List[str]) -> List[str]:
+        cleaned = [item.strip() for item in value if isinstance(item, str) and item.strip()]
+        if not cleaned:
+            raise ValueError('At least one run id is required.')
+        return cleaned
+
+
 class LoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=256)
 

@@ -691,6 +691,14 @@ export interface BacktestConfig {
   custom_seeds?: string[]
 }
 
+export type RunKind = 'backtest' | 'factor' | 'mine'
+
+export interface BatchDeleteRunsResult {
+  deleted: string[]
+  skipped_running: string[]
+  not_found: string[]
+}
+
 export interface RunSummary {
   id: string
   kind: string

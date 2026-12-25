@@ -22,12 +22,13 @@ import contextlib
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import threading
 import time
 import uuid
-from typing import Iterable, List, Optional
+from typing import Iterable, List, Optional, Sequence
 
 from core.alert import DEFAULT_ALERT_CASH
 from web.config import ALERT_DELIVERY_RETENTION, DB_PATH, RUN_RETENTION, WEB_RESULTS_DIR
@@ -55,6 +56,7 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 CREATE INDEX IF NOT EXISTS idx_runs_created_at ON runs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_kind ON runs(kind);
+CREATE INDEX IF NOT EXISTS idx_runs_kind_created_at ON runs(kind, created_at DESC);
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -163,7 +165,54 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         )
     if 'start' not in mon_cols:
         conn.execute('ALTER TABLE alert_monitors ADD COLUMN start TEXT')
+    _migrate_run_artifacts(conn)
     conn.commit()
+
+
+_KIND_DIR_RE = re.compile(r'[^a-zA-Z0-9_-]+')
+
+
+def _kind_dir_name(kind: Optional[str]) -> str:
+    """Normalize a run ``kind`` into a safe single subdirectory name."""
+    cleaned = _KIND_DIR_RE.sub('_', (kind or '').strip().lower()).strip('_')
+    return cleaned or 'other'
+
+
+def _migrate_run_artifacts(conn: sqlite3.Connection) -> None:
+    """Move legacy flat ``results/web/<id>.json`` files into per-kind subdirs."""
+    rows = conn.execute(
+        "SELECT id, kind, artifact_path FROM runs "
+        "WHERE artifact_path IS NOT NULL AND artifact_path != ''"
+    ).fetchall()
+    updates: list[tuple[str, str]] = []
+    for row in rows:
+        raw = (row['artifact_path'] or '').replace('\\', '/').strip()
+        if not raw:
+            continue
+        base = os.path.basename(raw)
+        if not base or base in ('.', '..'):
+            continue
+        kind_dir = _kind_dir_name(row['kind'])
+        expected_rel = f'{kind_dir}/{base}'
+        if raw == expected_rel:
+            continue
+        target_dir = os.path.join(WEB_RESULTS_DIR, kind_dir)
+        target_path = os.path.join(target_dir, base)
+        flat_path = os.path.join(WEB_RESULTS_DIR, base)
+        if os.path.exists(target_path):
+            updates.append((expected_rel, row['id']))
+        elif os.path.exists(flat_path):
+            try:
+                os.makedirs(target_dir, exist_ok=True)
+                os.replace(flat_path, target_path)
+                updates.append((expected_rel, row['id']))
+            except OSError as exc:
+                logger.warning(
+                    'Could not move legacy artifact %s into %s: %s',
+                    flat_path, target_path, exc,
+                )
+    if updates:
+        conn.executemany('UPDATE runs SET artifact_path=? WHERE id=?', updates)
 
 
 def adopt_orphaned_runs() -> None:
@@ -259,20 +308,47 @@ def _get_conn() -> sqlite3.Connection:
     return _conn
 
 
-def _artifact_file(stored: Optional[str]) -> Optional[str]:
+def _artifact_file(stored: Optional[str], kind: Optional[str] = None) -> Optional[str]:
     """Where a row's artifact lives, from what its ``artifact_path`` holds.
 
-    The column holds the file's *name*, resolved against ``WEB_RESULTS_DIR``
-    as it is now. Rows written before that held an absolute path, and moving
-    or renaming the project directory left every one of them pointing at
-    nothing: the history still listed the runs, but opened each with no
-    equity curve or trades, and neither pruning nor Delete could find the file
-    to remove it. Only the basename of such a path is used, so old rows
-    follow the directory too.
+    Current rows store a kind-scoped relative path ``<kind>/<run_id>.json``
+    (``backtest/...``, ``factor/...``, ``mine/...``), keeping each run type's
+    artifact files in its own directory under ``WEB_RESULTS_DIR`` while staying
+    portable when the project directory moves.
+
+    Older rows held either a flat filename (``<run_id>.json``) or an absolute
+    path from an earlier checkout. Those resolve against ``WEB_RESULTS_DIR``
+    and fall back to ``WEB_RESULTS_DIR/<kind>/`` when ``kind`` is known, so
+    migrated and legacy rows alike load and delete cleanly.
     """
     if not stored:
         return None
-    return os.path.join(WEB_RESULTS_DIR, os.path.basename(stored.replace('\\', '/')))
+    norm = stored.replace('\\', '/').strip()
+    if not norm:
+        return None
+    parts = [p for p in norm.split('/') if p and p != '.']
+    base = os.path.basename(norm)
+    if not base or base in ('.', '..'):
+        return None
+
+    is_abs = norm.startswith('/') or (len(norm) >= 2 and norm[1] == ':')
+    if not is_abs and len(parts) == 2 and parts[0] not in ('.', '..'):
+        return os.path.join(WEB_RESULTS_DIR, _kind_dir_name(parts[0]), base)
+
+    flat = os.path.join(WEB_RESULTS_DIR, base)
+    if kind:
+        subdir = os.path.join(WEB_RESULTS_DIR, _kind_dir_name(kind), base)
+        if os.path.exists(subdir):
+            return subdir
+    elif len(parts) >= 2 and parts[-2] not in ('.', '..', 'web'):
+        candidate = os.path.join(WEB_RESULTS_DIR, _kind_dir_name(parts[-2]), base)
+        if os.path.exists(candidate):
+            return candidate
+    if os.path.exists(flat):
+        return flat
+    if kind:
+        return os.path.join(WEB_RESULTS_DIR, _kind_dir_name(kind), base)
+    return flat
 
 
 def _row_to_dict(row: sqlite3.Row) -> dict:
@@ -285,31 +361,41 @@ def _row_to_dict(row: sqlite3.Row) -> dict:
     return d
 
 
-def _prune_locked(conn: sqlite3.Connection) -> None:
-    """Drop the oldest runs past ``RUN_RETENTION``, artifact files and all.
+def _prune_locked(conn: sqlite3.Connection, kind: Optional[str] = None) -> None:
+    """Drop the oldest runs past ``RUN_RETENTION`` *independently per kind*.
 
-    Caller must already hold ``_lock``. The newest ``RUN_RETENTION`` rows are
-    kept whatever their status, and anything older is kept anyway while it is
-    still ``running`` -- a long backtest can outlive a few hundred quick ones
-    queued behind it, and deleting the row it is about to ``finish_run`` would
-    make that update a silent no-op.
+    Caller must already hold ``_lock``. Each run ``kind`` (``backtest``,
+    ``factor``, ``mine``, ...) retains its own newest ``RUN_RETENTION`` rows
+    so heavy usage of one history type never evicts another. Anything still
+    ``running`` is spared regardless of age -- a long job can outlive many
+    quick ones queued behind it, and deleting the row it is about to
+    ``finish_run`` would turn that update into a silent no-op.
 
     Artifact files go first: a row deleted with its JSON left behind is an
     orphan nothing can ever find again, whereas a file deleted with its row
     left behind is what ``get_artifact`` already handles (it returns ``None``
     for a missing path).
     """
-    stale = conn.execute(
-        "SELECT id, artifact_path FROM runs "
-        "WHERE status != 'running' AND id NOT IN ("
-        '    SELECT id FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?'
-        ')',
-        (RUN_RETENTION,),
-    ).fetchall()
+    kinds = (
+        [kind]
+        if kind is not None
+        else [r['kind'] for r in conn.execute('SELECT DISTINCT kind FROM runs').fetchall()]
+    )
+    stale = []
+    for k in kinds:
+        stale.extend(
+            conn.execute(
+                "SELECT id, kind, artifact_path FROM runs "
+                "WHERE kind = ? AND status != 'running' AND id NOT IN ("
+                '    SELECT id FROM runs WHERE kind = ? ORDER BY created_at DESC, rowid DESC LIMIT ?'
+                ')',
+                (k, k, RUN_RETENTION),
+            ).fetchall()
+        )
     if not stale:
         return
     for row in stale:
-        path = _artifact_file(row['artifact_path'])
+        path = _artifact_file(row['artifact_path'], kind=row['kind'])
         if path and os.path.exists(path):
             try:
                 os.remove(path)
@@ -335,8 +421,8 @@ def create_run(
                 json.dumps(jsonable(config or {})), 'running',
             ),
         )
-        # On insert, so the history is bounded at the one point it can grow.
-        _prune_locked(conn)
+        # On insert, bounded independently per run kind.
+        _prune_locked(conn, kind=kind)
     return run_id
 
 
@@ -345,15 +431,22 @@ def finish_run(
     artifact: dict = None, error: str = None,
 ) -> None:
     """``artifact`` (equity records, trade logs, per-symbol price+signal
-    data -- whatever the run type produces) is written atomically to
-    ``results/web/{run_id}.json`` rather than into the row itself.
+    data, factor/mining reports -- whatever the run type produces) is written
+    atomically to ``results/web/<kind>/{run_id}.json`` rather than into the
+    SQLite row itself.
     """
     artifact_name = None
     if artifact is not None:
-        os.makedirs(WEB_RESULTS_DIR, exist_ok=True)
-        artifact_name = f'{run_id}.json'
-        target = _artifact_file(artifact_name)
-        fd, tmp_path = tempfile.mkstemp(dir=WEB_RESULTS_DIR, prefix=f'.{run_id}.', suffix='.json.tmp')
+        with _lock:
+            row = _get_conn().execute('SELECT kind FROM runs WHERE id=?', (run_id,)).fetchone()
+        if row is None:
+            return
+        kind_dir = _kind_dir_name(row['kind'])
+        target_dir = os.path.join(WEB_RESULTS_DIR, kind_dir)
+        os.makedirs(target_dir, exist_ok=True)
+        artifact_name = f'{kind_dir}/{run_id}.json'
+        target = os.path.join(target_dir, f'{run_id}.json')
+        fd, tmp_path = tempfile.mkstemp(dir=target_dir, prefix=f'.{run_id}.', suffix='.json.tmp')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
                 json.dump(jsonable(artifact), f)
@@ -386,7 +479,7 @@ def get_artifact(run_id: str) -> Optional[dict]:
     row = get_run(run_id)
     if row is None or not row.get('artifact_path'):
         return None
-    path = _artifact_file(row['artifact_path'])
+    path = _artifact_file(row['artifact_path'], kind=row.get('kind'))
     if not path:
         return None
     try:
@@ -404,10 +497,13 @@ def list_runs(*, kind: str = None, limit: int = 100) -> List[dict]:
         conn = _get_conn()
         if kind:
             rows = conn.execute(
-                'SELECT * FROM runs WHERE kind=? ORDER BY created_at DESC LIMIT ?', (kind, limit),
+                'SELECT * FROM runs WHERE kind=? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+                (kind, limit),
             ).fetchall()
         else:
-            rows = conn.execute('SELECT * FROM runs ORDER BY created_at DESC LIMIT ?', (limit,)).fetchall()
+            rows = conn.execute(
+                'SELECT * FROM runs ORDER BY created_at DESC, rowid DESC LIMIT ?', (limit,),
+            ).fetchall()
         return [_row_to_dict(r) for r in rows]
 
 
@@ -418,7 +514,7 @@ class RunInFlight(Exception):
 def delete_run(run_id: str) -> bool:
     """Delete a finished run and its artifact; ``False`` if there is no such run."""
     with _write_tx() as conn:
-        row = conn.execute('SELECT status, artifact_path FROM runs WHERE id=?', (run_id,)).fetchone()
+        row = conn.execute('SELECT kind, status, artifact_path FROM runs WHERE id=?', (run_id,)).fetchone()
         if row is None:
             return False
         if row['status'] == 'running':
@@ -426,7 +522,7 @@ def delete_run(run_id: str) -> bool:
                 f'Run {run_id!r} is still running; wait for it to finish (or cancel its job) '
                 f'before deleting it.'
             )
-        path = _artifact_file(row['artifact_path'])
+        path = _artifact_file(row['artifact_path'], kind=row['kind'])
         if path:
             try:
                 os.remove(path)
@@ -434,6 +530,61 @@ def delete_run(run_id: str) -> bool:
                 pass
         conn.execute('DELETE FROM runs WHERE id=?', (run_id,))
     return True
+
+
+def delete_runs(run_ids: Sequence[str]) -> dict:
+    """Delete multiple finished runs and their artifacts in one transaction.
+
+    Running rows are never deleted and are reported in ``skipped_running``.
+    Unknown IDs are reported in ``not_found``.
+    """
+    seen: set[str] = set()
+    ordered_ids: list[str] = []
+    for raw in run_ids:
+        rid = (raw or '').strip()
+        if rid and rid not in seen:
+            seen.add(rid)
+            ordered_ids.append(rid)
+    if not ordered_ids:
+        return {'deleted': [], 'skipped_running': [], 'not_found': []}
+
+    deleted: list[str] = []
+    skipped_running: list[str] = []
+    not_found: list[str] = []
+
+    with _write_tx() as conn:
+        placeholders = ','.join('?' for _ in ordered_ids)
+        rows = conn.execute(
+            f'SELECT id, kind, status, artifact_path FROM runs WHERE id IN ({placeholders})',
+            ordered_ids,
+        ).fetchall()
+        by_id = {row['id']: row for row in rows}
+        to_delete: list[sqlite3.Row] = []
+        for rid in ordered_ids:
+            row = by_id.get(rid)
+            if row is None:
+                not_found.append(rid)
+            elif row['status'] == 'running':
+                skipped_running.append(rid)
+            else:
+                to_delete.append(row)
+                deleted.append(rid)
+
+        for row in to_delete:
+            path = _artifact_file(row['artifact_path'], kind=row['kind'])
+            if path:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+        if deleted:
+            conn.executemany('DELETE FROM runs WHERE id=?', [(rid,) for rid in deleted])
+
+    return {
+        'deleted': deleted,
+        'skipped_running': skipped_running,
+        'not_found': not_found,
+    }
 
 
 # ---------------------------------------------------------------------

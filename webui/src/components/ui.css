@@ -561,6 +561,52 @@ table.dtable {
   box-shadow: inset 2.5px 0 0 var(--accent);
 }
 
+.dtable tbody tr.row-selected {
+  background: color-mix(in srgb, var(--accent-bg) 70%, transparent);
+}
+
+.dtable tbody tr.row-open.row-selected {
+  background: var(--accent-bg);
+}
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.history-toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.history-batch-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.history-batch-count {
+  font-size: var(--fs-xs);
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.run-select-cell {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.run-select-cell input[type='checkbox']:disabled {
+  cursor: not-allowed;
+}
+
 .dtable tbody tr.row-static {
   cursor: default;
 }

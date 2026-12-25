@@ -12,7 +12,6 @@ from __future__ import annotations
 import numpy as np
 
 from core.factor_ops import ts_ema
-from core.series import basis_daily_returns as _roll_free_basis_daily_returns
 
 from .base import Factor, Int
 

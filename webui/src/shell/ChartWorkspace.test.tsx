@@ -23,7 +23,7 @@ vi.mock('../api/endpoints', () => ({
     listChannels: vi.fn(),
     listDeliveries: vi.fn(),
   },
-  runsApi: { list: vi.fn(), get: vi.fn(), price: vi.fn(), remove: vi.fn() },
+  runsApi: { list: vi.fn(), get: vi.fn(), price: vi.fn(), remove: vi.fn(), removeBatch: vi.fn() },
   jobsApi: { get: vi.fn(), cancel: vi.fn(), streamUrl: (id: string) => `/api/jobs/${id}/stream` },
   indicatorsApi: { list: vi.fn(), get: vi.fn(), values: vi.fn(), reload: vi.fn() },
 }))
@@ -104,11 +104,11 @@ describe('opening a past run from the workspace history tab', () => {
     renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&tab=runs' })
 
     const [, manyRow, emptyRow] = await screen.findAllByRole('row')
-    const manySymbolsCell = manyRow.querySelectorAll('td')[2]
+    const manySymbolsCell = manyRow.querySelectorAll('td')[1]
     expect(manySymbolsCell).toHaveClass('col-wrap')
     expect(manySymbolsCell.querySelector('.col-wrap-content')).toHaveTextContent(many.join(', '))
 
-    const emptySymbolsCell = emptyRow.querySelectorAll('td')[2]
+    const emptySymbolsCell = emptyRow.querySelectorAll('td')[1]
     expect(emptySymbolsCell).toHaveClass('col-wrap')
     expect(emptySymbolsCell).toHaveTextContent('—')
   })

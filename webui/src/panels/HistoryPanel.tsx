@@ -1,12 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
-import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { strategiesApi } from '../api/endpoints'
-import type { FactorItemInput, RunSummary } from '../api/types'
+import type { FactorItemInput, RunKind, RunSummary } from '../api/types'
 import { RunHistory } from '../components/RunHistory'
+import { useStickyState } from '../hooks/useStickyState'
 import { useWorkspace } from '../shell/workspaceStore'
 
-type RunKindFilter = 'all' | 'backtest' | 'factor' | 'mine'
+const RUN_KINDS: readonly RunKind[] = ['backtest', 'factor', 'mine']
+
+function normalizeRunKind(value: unknown): RunKind {
+  return value === 'factor' || value === 'mine' || value === 'backtest' ? value : 'backtest'
+}
 
 export function HistoryPanel() {
   const { t } = useTranslation()
@@ -23,7 +27,8 @@ export function HistoryPanel() {
     prefillFactor,
     prefillMine,
   } = useWorkspace()
-  const [kindFilter, setKindFilter] = useState<RunKindFilter>('all')
+  const [storedKind, setStoredKind] = useStickyState<RunKind>('historyKind', 'backtest')
+  const activeKind = normalizeRunKind(storedKind)
   const { data: strategies } = useQuery({ queryKey: ['strategies'], queryFn: strategiesApi.list })
 
   const openRun = (run: RunSummary) => {
@@ -121,41 +126,42 @@ export function HistoryPanel() {
     }
   }
 
+  const handleDeleted = (ids: string[]) => {
+    const removed = new Set(ids)
+    if (runId && removed.has(runId)) setRunId(null)
+    if (factorRunId && removed.has(factorRunId)) setFactorRunId(null)
+    if (mineRunId && removed.has(mineRunId)) setMineRunId(null)
+    if (mineOverlay?.source === 'run' && removed.has(mineOverlay.runId)) setMineOverlay(null)
+  }
+
+  const kindTabs = (
+    <div className="segmented" role="group" aria-label={t('runs.filterKind')}>
+      {RUN_KINDS.map((k) => (
+        <button
+          key={k}
+          type="button"
+          className={`segmented-btn ${activeKind === k ? 'active' : ''}`}
+          aria-pressed={activeKind === k}
+          onClick={() => setStoredKind(k)}
+        >
+          {k === 'backtest'
+            ? t('runs.kindBacktest')
+            : k === 'factor'
+              ? t('runs.kindFactor')
+              : t('runs.kindMine')}
+        </button>
+      ))}
+    </div>
+  )
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-      <div className="field-label-row">
-        <div className="segmented" role="group" aria-label={t('runs.filterKind')}>
-          {(['all', 'backtest', 'factor', 'mine'] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              className={`segmented-btn ${kindFilter === k ? 'active' : ''}`}
-              aria-pressed={kindFilter === k}
-              onClick={() => setKindFilter(k)}
-            >
-              {k === 'all'
-                ? t('runs.kindAll')
-                : k === 'backtest'
-                  ? t('runs.kindBacktest')
-                  : k === 'factor'
-                    ? t('runs.kindFactor')
-                    : t('runs.kindMine')}
-            </button>
-          ))}
-        </div>
-      </div>
       <RunHistory
-        kind={kindFilter === 'all' ? undefined : kindFilter}
+        kind={activeKind}
+        toolbarLeft={kindTabs}
         onOpen={openRun}
-        onDeleted={(id) => {
-          if (runId === id) setRunId(null)
-          if (factorRunId === id) setFactorRunId(null)
-          if (mineRunId === id) setMineRunId(null)
-          if (mineOverlay?.source === 'run' && mineOverlay.runId === id) setMineOverlay(null)
-        }}
-        openRunId={kindFilter === 'factor' ? factorRunId : kindFilter === 'mine' ? mineRunId : runId}
-        openFactorRunId={factorRunId}
-        openMineRunId={mineRunId}
+        onDeleted={handleDeleted}
+        openRunId={activeKind === 'factor' ? factorRunId : activeKind === 'mine' ? mineRunId : runId}
       />
     </div>
   )

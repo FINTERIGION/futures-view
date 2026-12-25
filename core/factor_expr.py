@@ -13,7 +13,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 import math
 import re
-from typing import Any, Callable, Dict, Literal, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Literal, Optional, Tuple
 
 import numpy as np
 

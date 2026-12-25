@@ -20,7 +20,7 @@ import logging
 import math
 import random
 import time
-from typing import Any, Callable, Dict, List, Literal, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -1489,6 +1489,11 @@ def run_factor_mining(
         # Maintain an active orthogonal reference pool from top train performers
         elite_count = max(2, int(pop_size * 0.12))
 
+        def _tournament(pop: list[dict[str, Any]]) -> dict[str, Any]:
+            k = min(tourn_k, len(pop))
+            contenders = rng.sample(pop, k)
+            return max(contenders, key=lambda item: item['train_fitness'])
+
         for gen in range(1, n_gens + 1):
             if _is_cancelled():
                 early_stopped = True
@@ -1507,21 +1512,16 @@ def run_factor_mining(
                     seen_next.add(elite['canonical'])
                     next_pop.append(elite)
 
-            def _tournament() -> dict[str, Any]:
-                k = min(tourn_k, len(population))
-                contenders = rng.sample(population, k)
-                return max(contenders, key=lambda c: c['train_fitness'])
-
             gen_attempts = 0
             while len(next_pop) < pop_size and gen_attempts < pop_size * 4:
                 gen_attempts += 1
                 if gen_attempts % 16 == 0 and _is_cancelled():
                     early_stopped = True
                     break
-                p1 = _tournament()['node']
+                p1 = _tournament(population)['node']
                 r = rng.random()
                 if r < config.crossover_prob and len(population) >= 2:
-                    p2 = _tournament()['node']
+                    p2 = _tournament(population)['node']
                     child = _crossover(rng, p1, p2, max_depth, max_nodes)
                 elif r < config.crossover_prob + config.mutation_prob:
                     child = _mutate(rng, p1, features, ops, windows, max_depth, max_nodes)

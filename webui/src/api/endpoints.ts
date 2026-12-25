@@ -8,6 +8,7 @@ import type {
   AlertScheduleInput,
   Bar,
   BarSeries,
+  BatchDeleteRunsResult,
   Coverage,
   DeliveryResult,
   ExchangeMeta,
@@ -196,6 +197,7 @@ export const runsApi = {
   mineSeries: (id: string, candidateId: string, symbol: string) =>
     api.get<MineCandidateSeries>(`/runs/${seg(id)}/mine/${seg(candidateId)}/series/${seg(symbol)}`),
   remove: (id: string) => api.del<{ deleted: string }>(`/runs/${seg(id)}`),
+  removeBatch: (ids: string[]) => api.post<BatchDeleteRunsResult>('/runs/batch-delete', { ids }),
 }
 
 export const jobsApi = {

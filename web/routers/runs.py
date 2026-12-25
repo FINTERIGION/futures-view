@@ -11,6 +11,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from web import store
 from web.routers.mining import evict_mine_run_cache, get_mined_candidate_series
+from web.schemas import BatchDeleteRunsRequest
 from web.serialize import annotate_inf_metrics, jsonable
 
 router = APIRouter(prefix='/api/runs', tags=['runs'])
@@ -31,6 +32,19 @@ def list_runs(kind: str = None, limit: int = Query(100, ge=1, le=1000)):
     and params included. ``le`` bounds the honest end of the same request.
     """
     return [_run_summary(r) for r in store.list_runs(kind=kind, limit=limit)]
+
+
+@router.post('/batch-delete')
+def batch_delete_runs(body: BatchDeleteRunsRequest):
+    result = store.delete_runs(body.ids)
+    for rid in result['deleted']:
+        evict_mine_run_cache(rid)
+    if not result['deleted'] and result['skipped_running']:
+        raise HTTPException(
+            status_code=409,
+            detail='Selected run(s) are still running; wait for them to finish before deleting.',
+        )
+    return result
 
 
 @router.get('/{run_id}')

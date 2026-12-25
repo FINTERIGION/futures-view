@@ -1033,9 +1033,93 @@ def test_run_history_prunes_oldest_rows_and_their_artifact_files(monkeypatch):
     assert kept == set(ids[-3:]), kept
     for run_id in ids[:3]:
         assert store_module.get_run(run_id) is None
-        assert not os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, f'{run_id}.json'))
+        assert not os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'backtest', f'{run_id}.json'))
     for run_id in ids[-3:]:
-        assert os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, f'{run_id}.json'))
+        assert os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'backtest', f'{run_id}.json'))
+
+
+def test_run_history_stores_and_prunes_each_kind_separately(monkeypatch):
+    """Each run kind (backtest, factor, mine) writes artifacts into its own
+    subdirectory and keeps its own ``RUN_RETENTION`` window so heavy usage of
+    one tab never evicts history from another."""
+    monkeypatch.setattr(store_module, 'RUN_RETENTION', 2)
+
+    bt_ids = []
+    for i in range(2):
+        rid = store_module.create_run(kind='backtest', strategy=f'BT{i}', symbols=['SA'])
+        store_module.finish_run(rid, status='done', metrics={'sharpe_ratio': i}, artifact={'bt': i})
+        bt_ids.append(rid)
+
+    mine_id = store_module.create_run(kind='mine', strategy='GP (CS)', symbols=['SA', 'CF'])
+    store_module.finish_run(mine_id, status='done', metrics={'passed_count': 1}, artifact={'mine': True})
+
+    # Adding 4 factor runs exceeds RUN_RETENTION=2 for `factor` only.
+    fac_ids = []
+    for i in range(4):
+        rid = store_module.create_run(kind='factor', strategy=f'fac_{i}', symbols=['SA'])
+        store_module.finish_run(rid, status='done', metrics={'rank_ic_mean': 0.05}, artifact={'fac': i})
+        fac_ids.append(rid)
+
+    # Backtest and mining histories are completely untouched.
+    assert {r['id'] for r in store_module.list_runs(kind='backtest', limit=100)} == set(bt_ids)
+    assert {r['id'] for r in store_module.list_runs(kind='mine', limit=100)} == {mine_id}
+    assert {r['id'] for r in store_module.list_runs(kind='factor', limit=100)} == set(fac_ids[-2:])
+
+    # Artifacts live in separate per-kind directories.
+    for rid in bt_ids:
+        assert store_module.get_run(rid)['artifact_path'] == f'backtest/{rid}.json'
+        assert os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'backtest', f'{rid}.json'))
+    assert store_module.get_run(mine_id)['artifact_path'] == f'mine/{mine_id}.json'
+    assert os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'mine', f'{mine_id}.json'))
+    for rid in fac_ids[:2]:
+        assert not os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'factor', f'{rid}.json'))
+    for rid in fac_ids[-2:]:
+        assert store_module.get_run(rid)['artifact_path'] == f'factor/{rid}.json'
+        assert os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'factor', f'{rid}.json'))
+
+
+def test_legacy_flat_run_artifacts_migrate_into_per_kind_directories(tmp_path):
+    """Existing flat ``results/web/<id>.json`` files are moved into
+    ``results/web/<kind>/<id>.json`` when opening an older database."""
+    import json as _json
+    import sqlite3
+
+    db_file = tmp_path / 'legacy_runs.db'
+    web_dir = tmp_path / 'web_artifacts'
+    web_dir.mkdir()
+    (web_dir / 'bt-old.json').write_text(_json.dumps({'equity_records': [{'equity': 10}]}), encoding='utf-8')
+    (web_dir / 'fac-old.json').write_text(_json.dumps({'factor_report': {'mode': 'cs'}}), encoding='utf-8')
+
+    raw = sqlite3.connect(db_file)
+    raw.executescript(
+        """
+        CREATE TABLE runs (
+            id TEXT PRIMARY KEY, kind TEXT NOT NULL, created_at REAL NOT NULL,
+            strategy TEXT, symbols TEXT, start TEXT, end TEXT,
+            cash REAL, slippage REAL, params_json TEXT, status TEXT NOT NULL,
+            metrics_json TEXT, artifact_path TEXT, error TEXT
+        );
+        INSERT INTO runs (id, kind, created_at, strategy, symbols, status, artifact_path)
+        VALUES ('bt-old', 'backtest', 1700000001.0, 'DoubleMA', '["SA"]', 'done', 'bt-old.json');
+        INSERT INTO runs (id, kind, created_at, strategy, symbols, status, artifact_path)
+        VALUES ('fac-old', 'factor', 1700000002.0, 'ewmac', '["SA"]', 'done', 'fac-old.json');
+        """
+    )
+    raw.commit()
+    raw.close()
+
+    store_module.close()
+    store_module.DB_PATH = str(db_file)
+    store_module.WEB_RESULTS_DIR = str(web_dir)
+
+    assert store_module.get_run('bt-old')['artifact_path'] == 'backtest/bt-old.json'
+    assert store_module.get_run('fac-old')['artifact_path'] == 'factor/fac-old.json'
+    assert (web_dir / 'backtest' / 'bt-old.json').exists()
+    assert (web_dir / 'factor' / 'fac-old.json').exists()
+    assert not (web_dir / 'bt-old.json').exists()
+    assert not (web_dir / 'fac-old.json').exists()
+    assert store_module.get_artifact('bt-old') == {'equity_records': [{'equity': 10}]}
+    assert store_module.get_artifact('fac-old') == {'factor_report': {'mode': 'cs'}}
 
 
 def test_run_history_prune_spares_a_run_still_in_flight(monkeypatch):
@@ -1080,7 +1164,7 @@ def test_run_artifacts_follow_the_project_directory_when_it_moves(tmp_path, monk
 
     run_id = store_module.create_run(kind='backtest', strategy='S', symbols=['SA'])
     store_module.finish_run(run_id, status='done', metrics={}, artifact={'equity_records': [{'equity': 1.0}]})
-    assert store_module.get_run(run_id)['artifact_path'] == f'{run_id}.json'
+    assert store_module.get_run(run_id)['artifact_path'] == f'backtest/{run_id}.json'
 
     moved = tmp_path / 'moved' / 'web_results'
     shutil.move(store_module.WEB_RESULTS_DIR, moved)
@@ -1095,7 +1179,7 @@ def test_run_artifacts_follow_the_project_directory_when_it_moves(tmp_path, monk
     assert store_module.get_artifact(run_id) == {'equity_records': [{'equity': 1.0}]}
 
     assert store_module.delete_run(run_id)
-    assert not (moved / f'{run_id}.json').exists(), 'Delete could not find the file to remove'
+    assert not (moved / 'backtest' / f'{run_id}.json').exists(), 'Delete could not find the file to remove'
 
 
 def test_a_run_still_in_flight_cannot_be_deleted(client):
@@ -1112,13 +1196,47 @@ def test_a_run_still_in_flight_cannot_be_deleted(client):
 
     store_module.finish_run(run_id, status='done', metrics={'sharpe_ratio': 1.0},
                             artifact={'equity_records': []})
-    artifact = os.path.join(store_module.WEB_RESULTS_DIR, f'{run_id}.json')
+    artifact = os.path.join(store_module.WEB_RESULTS_DIR, 'backtest', f'{run_id}.json')
     assert os.path.exists(artifact)
 
     assert client.delete(f'/api/runs/{run_id}').status_code == 200
     assert store_module.get_run(run_id) is None
     assert not os.path.exists(artifact)
     assert client.delete(f'/api/runs/{run_id}').status_code == 404
+
+
+def test_batch_delete_runs_removes_finished_artifacts_and_skips_running(client):
+    done_a = store_module.create_run(kind='backtest', strategy='A', symbols=['SA'])
+    store_module.finish_run(done_a, status='done', metrics={'sharpe_ratio': 1.2}, artifact={'a': 1})
+    done_b = store_module.create_run(kind='factor', strategy='ewmac', symbols=['SA'])
+    store_module.finish_run(done_b, status='done', metrics={'rank_ic_mean': 0.05}, artifact={'b': 2})
+    running = store_module.create_run(kind='mine', strategy='GP (CS)', symbols=['SA', 'CF'])
+
+    # Empty or blank selection is rejected with 422.
+    assert client.post('/api/runs/batch-delete', json={'ids': []}).status_code == 422
+    assert client.post('/api/runs/batch-delete', json={'ids': ['   ']}).status_code == 422
+
+    # Selecting only in-flight runs returns 409 and leaves them untouched.
+    only_running = client.post('/api/runs/batch-delete', json={'ids': [running]})
+    assert only_running.status_code == 409
+    assert store_module.get_run(running) is not None
+
+    # Mixed batch deletes finished runs + their files, skips running, reports unknown IDs.
+    resp = client.post(
+        '/api/runs/batch-delete',
+        json={'ids': [done_a, done_b, done_a, running, 'missing-id']},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body['deleted'] == [done_a, done_b]
+    assert body['skipped_running'] == [running]
+    assert body['not_found'] == ['missing-id']
+
+    assert store_module.get_run(done_a) is None
+    assert store_module.get_run(done_b) is None
+    assert not os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'backtest', f'{done_a}.json'))
+    assert not os.path.exists(os.path.join(store_module.WEB_RESULTS_DIR, 'factor', f'{done_b}.json'))
+    assert store_module.get_run(running) is not None
 
 
 def test_market_cache_hands_back_the_symbol_order_that_was_asked_for(monkeypatch):
