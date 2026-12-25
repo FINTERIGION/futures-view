@@ -6,6 +6,7 @@ import os
 from urllib.parse import urlsplit
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FACTORS_DIR = os.path.join(ROOT_DIR, 'factors')
 RESULTS_DIR = os.path.join(ROOT_DIR, 'results')
 WEB_RESULTS_DIR = os.path.join(RESULTS_DIR, 'web')
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')

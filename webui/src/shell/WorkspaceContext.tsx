@@ -9,11 +9,13 @@ import {
   type ChartFocusRange,
   type DrawerTab,
   type FactorPrefill,
+  type MineChartOverlay,
+  type MinePrefill,
   type Sequenced,
   type WorkspaceState,
 } from './workspaceStore'
 
-const DRAWER_TABS: DrawerTab[] = ['alerts', 'backtest', 'factors', 'runs']
+const DRAWER_TABS: DrawerTab[] = ['alerts', 'backtest', 'factors', 'mining', 'runs']
 const SERIES_RE = /^(weighted|main|main_adj|m(0[1-9]|1[0-2]))$/
 
 function parseBarSeries(raw: string | null): BarSeries | null {
@@ -56,6 +58,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useStickyState('sidebarOpen', true)
   const [showVolume, setShowVolume] = useStickyState('showVolume', true)
   const [showFactorOverlay, setShowFactorOverlay] = useStickyState('showFactorOverlay', true)
+  const [mineOverlay, setMineOverlay] = useState<MineChartOverlay | null>(null)
   const [indicators, setIndicators] = useStickyState<string[]>('indicators', [])
   const [indicatorParamsRaw, setIndicatorParamsRaw] = useStickyState<Record<string, Record<string, unknown>>>(
     'indicatorParams',
@@ -113,6 +116,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
 
   const runId = searchParams.get('run')
   const factorRunId = searchParams.get('frun')
+  const mineRunId = searchParams.get('mrun')
 
   useEffect(() => {
     setSearchParams(
@@ -224,6 +228,26 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
   )
 
+  const setMineRunId = useCallback(
+    (id: string | null, options?: { openMiningTab?: boolean }) => {
+      if (options?.openMiningTab) {
+        setStickyDrawerTab('mining')
+        setDrawerCollapsed(false)
+      }
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (id) next.set('mrun', id)
+          else next.delete('mrun')
+          if (options?.openMiningTab) next.set('tab', 'mining')
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
+  )
+
   const setDrawerTab = useCallback(
     (tab: DrawerTab) => {
       setStickyDrawerTab(tab)
@@ -304,6 +328,29 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     [setStickyChartSymbol, setUniverse, setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
   )
 
+  const [minePrefill, setMinePrefill] = useState<Sequenced<MinePrefill> | null>(null)
+
+  const prefillMine = useCallback(
+    (value: MinePrefill, targetMineRunId?: string) => {
+      setMinePrefill((p) => ({ seq: (p?.seq ?? 0) + 1, value }))
+      if (value.symbols?.[0]) setStickyChartSymbol(value.symbols[0])
+      if (value.symbols) setUniverse(value.symbols)
+      setStickyDrawerTab('mining')
+      setDrawerCollapsed(false)
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev)
+          if (value.symbols?.[0]) next.set('symbol', value.symbols[0])
+          next.set('tab', 'mining')
+          if (targetMineRunId) next.set('mrun', targetMineRunId)
+          return next
+        },
+        { replace: true },
+      )
+    },
+    [setStickyChartSymbol, setUniverse, setStickyDrawerTab, setDrawerCollapsed, setSearchParams],
+  )
+
   const value = useMemo<WorkspaceState>(
     () => ({
       chartSymbol,
@@ -319,8 +366,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setRunId,
       factorRunId,
       setFactorRunId,
+      mineRunId,
+      setMineRunId,
       showFactorOverlay,
       setShowFactorOverlay,
+      mineOverlay,
+      setMineOverlay,
       drawerTab,
       setDrawerTab,
       drawerCollapsed,
@@ -346,6 +397,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       prefillAlert,
       factorPrefill,
       prefillFactor,
+      minePrefill,
+      prefillMine,
     }),
     [
       chartSymbol,
@@ -361,8 +414,12 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       setRunId,
       factorRunId,
       setFactorRunId,
+      mineRunId,
+      setMineRunId,
       showFactorOverlay,
       setShowFactorOverlay,
+      mineOverlay,
+      setMineOverlay,
       drawerTab,
       setDrawerTab,
       drawerCollapsed,
@@ -387,6 +444,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       prefillAlert,
       factorPrefill,
       prefillFactor,
+      minePrefill,
+      prefillMine,
     ],
   )
 

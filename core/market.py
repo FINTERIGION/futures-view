@@ -16,7 +16,11 @@ from typing import Any, Dict, List, Optional
 import numpy as np
 import pandas as pd
 
-from .series import adjusted_ohlc as _adjusted_ohlc, term_structure_carry as _term_structure_carry
+from .series import (
+    adjusted_ohlc as _adjusted_ohlc,
+    basis_daily_returns as _basis_daily_returns,
+    term_structure_carry as _term_structure_carry,
+)
 
 OHLCV_COLS = ['open', 'high', 'low', 'close', 'settle', 'oi', 'volume']
 
@@ -86,6 +90,28 @@ class ProductPanel:
             cached = self._derived_cache.get(key)
         if cached is None:
             computed = _term_structure_carry(
+                self, dates, min_months=min_months, max_months=max_months,
+            )
+            with self._derived_lock:
+                cached = self._derived_cache.setdefault(key, computed)
+        return cached.copy()
+
+    def basis_returns(
+        self,
+        dates: np.ndarray,
+        *,
+        min_months: int = 1,
+        max_months: int = 14,
+    ) -> np.ndarray:
+        """Cached causal roll-free near-minus-far daily log returns; returns a fresh copy."""
+        n = len(dates)
+        first_d = int(dates[0].astype('int64')) if n else 0
+        last_d = int(dates[-1].astype('int64')) if n else 0
+        key = ('basis_returns', n, first_d, last_d, int(min_months), int(max_months))
+        with self._derived_lock:
+            cached = self._derived_cache.get(key)
+        if cached is None:
+            computed = _basis_daily_returns(
                 self, dates, min_months=min_months, max_months=max_months,
             )
             with self._derived_lock:

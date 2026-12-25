@@ -172,6 +172,7 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
   const anyJobActive =
     jobs.backtest.isActive ||
     jobs.factor.isActive ||
+    jobs.mine.isActive ||
     jobs.data.isActive ||
     jobs.alert.isActive ||
     jobs.dispatch.isActive

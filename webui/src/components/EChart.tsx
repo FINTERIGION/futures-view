@@ -1,6 +1,6 @@
 import * as echarts from 'echarts/core'
 import type { EChartsOption } from 'echarts'
-import { BarChart, CandlestickChart, HeatmapChart, LineChart } from 'echarts/charts'
+import { BarChart, CandlestickChart, HeatmapChart, LineChart, ScatterChart } from 'echarts/charts'
 import {
   DataZoomComponent,
   GridComponent,
@@ -21,6 +21,7 @@ echarts.use([
   CandlestickChart,
   HeatmapChart,
   LineChart,
+  ScatterChart,
   DataZoomComponent,
   GridComponent,
   LegendComponent,

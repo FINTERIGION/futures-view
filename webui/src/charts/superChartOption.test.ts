@@ -612,3 +612,33 @@ describe('indicatorChipColors', () => {
     expect(dark.get('oi')).toEqual([CANDLE_DARK.up, CANDLE_DARK.down])
   })
 })
+
+describe('superChartOption mining preview overlay', () => {
+  it('renders temporary factor preview sub-pane with Val and OOS split markers on both panes', () => {
+    const option = superChartOption({
+      dark: false,
+      bars: BARS,
+      panes: ['factor:active'],
+      factorOverlay: {
+        label: 'Preview: cs_rank(carry)',
+        dates: DATES,
+        signal: [-0.5, 0.2, 0.6, 0.9],
+        isPreview: true,
+        splitMarkers: [
+          { date: '2024-01-03', label: 'Val' },
+          { date: '2024-01-05', label: 'OOS' },
+        ],
+      },
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const allSeries = option.series as any[]
+    expect(allSeries).toHaveLength(2)
+    expect(allSeries[0].markLine.data.map((m: { xAxis: string }) => m.xAxis)).toEqual([
+      '2024-01-03',
+      '2024-01-05',
+    ])
+    const subMarks = allSeries[1].markLine.data
+    expect(subMarks[0].yAxis).toBe(0)
+    expect(subMarks.slice(1).map((m: { xAxis: string }) => m.xAxis)).toEqual(['2024-01-03', '2024-01-05'])
+  })
+})

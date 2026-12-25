@@ -285,7 +285,7 @@ describe('the product sidebar', () => {
     renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&tab=backtest' })
     await screen.findByRole('tab', { name: 'Signals' })
     const labels = Array.from(document.querySelectorAll('.bdrawer-tabbar .tab')).map((el) => el.textContent)
-    expect(labels).toEqual(['Backtest', 'Factors', 'Signals', 'History'])
+    expect(labels).toEqual(['Backtest', 'Factors', 'Mining', 'Signals', 'History'])
   })
 
   it('does not calculate a saved alert when the sidebar universe changes', async () => {

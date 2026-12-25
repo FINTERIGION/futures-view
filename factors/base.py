@@ -103,6 +103,8 @@ class FactorContext:
         self._adj_cache: Dict[Tuple[str, str], Dict[str, np.ndarray]] = {}
         self._panel_adj_cache: Dict[Tuple[str, str], np.ndarray] = {}
         self._panel_weighted_cache: Dict[str, np.ndarray] = {}
+        self._panel_carry_cache: Dict[Tuple[int, int], np.ndarray] = {}
+        self._panel_basis_ret_cache: Dict[Tuple[int, int], np.ndarray] = {}
         self._tradable_cache: Optional[np.ndarray] = None
         self._factor_cache: Dict[Tuple[str, str], np.ndarray] = {}
         self._in_progress: set[Tuple[str, str]] = set()
@@ -126,6 +128,40 @@ class FactorContext:
         return self.market.products[sym].carry(
             self.dates, min_months=min_months, max_months=max_months,
         )
+
+    def basis_returns(
+        self, sym: str, *, min_months: int = 1, max_months: int = 14,
+    ) -> np.ndarray:
+        """Strictly causal roll-free daily near-minus-far log returns for ``sym``."""
+        return self.market.products[sym].basis_returns(
+            self.dates, min_months=min_months, max_months=max_months,
+        )
+
+    def panel_carry(self, *, min_months: int = 1, max_months: int = 14) -> np.ndarray:
+        """2D ``(n_symbols, n_bars)`` annualized carry panel (cached read-only)."""
+        key = (int(min_months), int(max_months))
+        cached = self._panel_carry_cache.get(key)
+        if cached is None:
+            mat = np.full((self.n_symbols, self.n_bars), np.nan, dtype='float64')
+            for si, sym in enumerate(self.symbols):
+                mat[si] = self.carry(sym, min_months=key[0], max_months=key[1])
+            mat.setflags(write=False)
+            self._panel_carry_cache[key] = mat
+            cached = mat
+        return cached
+
+    def panel_basis_returns(self, *, min_months: int = 1, max_months: int = 14) -> np.ndarray:
+        """2D ``(n_symbols, n_bars)`` roll-free near-minus-far daily log returns (cached read-only)."""
+        key = (int(min_months), int(max_months))
+        cached = self._panel_basis_ret_cache.get(key)
+        if cached is None:
+            mat = np.full((self.n_symbols, self.n_bars), np.nan, dtype='float64')
+            for si, sym in enumerate(self.symbols):
+                mat[si] = self.basis_returns(sym, min_months=key[0], max_months=key[1])
+            mat.setflags(write=False)
+            self._panel_basis_ret_cache[key] = mat
+            cached = mat
+        return cached
 
     def panel_adjusted(self, field: str, *, anchor: str = 'first') -> np.ndarray:
         """2D ``(n_symbols, n_bars)`` array from ``adjusted_ohlc`` (cached read-only)."""

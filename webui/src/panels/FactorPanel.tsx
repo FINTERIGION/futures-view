@@ -251,7 +251,12 @@ export function FactorPanel({ prefill }: { prefill?: FactorPrefill }) {
   const bufferValid = Number.isFinite(buffer) && buffer >= 0 && buffer <= 0.5
   const tsThresholdValid = mode !== 'ts' || (Number.isFinite(tsThreshold) && tsThreshold >= 0 && tsThreshold <= 2)
   const anyJobActive =
-    jobs.backtest.isActive || jobs.factor.isActive || jobs.data.isActive || jobs.alert.isActive || jobs.dispatch.isActive
+    jobs.backtest.isActive ||
+    jobs.factor.isActive ||
+    jobs.mine.isActive ||
+    jobs.data.isActive ||
+    jobs.alert.isActive ||
+    jobs.dispatch.isActive
 
   const canRun =
     !submitting &&

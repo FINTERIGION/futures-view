@@ -35,12 +35,14 @@ export function RunHistory({
   onDeleted,
   openRunId,
   openFactorRunId,
+  openMineRunId,
 }: {
   kind?: string
   onOpen?: (run: RunSummary) => void
   onDeleted?: (runId: string) => void
   openRunId?: string | null
   openFactorRunId?: string | null
+  openMineRunId?: string | null
 }) {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
@@ -64,17 +66,27 @@ export function RunHistory({
     onError: (err) => toast.push({ kind: 'error', title: t('runs.deleteFailed'), message: errorMessage(err) }),
   })
 
-  // Only a finished run has an artifact to open; a queued/errored one would
-  // load into empty charts, so its row is inert.
-  const openable = (r: RunSummary) => Boolean(onOpen) && r.status === 'done'
+  // Finished runs (and early-stopped mining runs that preserved candidates) can be opened.
+  const openable = (r: RunSummary) =>
+    Boolean(onOpen) &&
+    (r.status === 'done' ||
+      (r.kind === 'mine' && r.status === 'cancelled' && Number(r.metrics?.candidates_count ?? 0) > 0))
 
   const columns: Column<RunSummary>[] = [
     {
       key: 'kind',
       header: t('runs.kind'),
       render: (r) => (
-        <span className={`badge ${r.kind === 'factor' ? 'badge-accent' : 'badge-neutral'}`}>
-          {r.kind === 'factor' ? t('runs.kindFactorShort') : t('runs.kindBacktestShort')}
+        <span
+          className={`badge ${
+            r.kind === 'factor' ? 'badge-accent' : r.kind === 'mine' ? 'badge-success' : 'badge-neutral'
+          }`}
+        >
+          {r.kind === 'factor'
+            ? t('runs.kindFactorShort')
+            : r.kind === 'mine'
+              ? t('runs.kindMineShort')
+              : t('runs.kindBacktestShort')}
         </span>
       ),
     },
@@ -110,7 +122,9 @@ export function RunHistory({
       render: (r) =>
         r.kind === 'factor'
           ? `IC ${formatMetric(r.metrics?.rank_ic_mean)} · SR ${formatMetric(r.metrics?.ls_sharpe)}`
-          : formatMetric(r.metrics?.sharpe_ratio),
+          : r.kind === 'mine'
+            ? `OOS ${r.metrics?.passed_count ?? 0}/${r.metrics?.candidates_count ?? 0} · SR ${formatMetric(r.metrics?.pool_oos_sharpe)}`
+            : formatMetric(r.metrics?.sharpe_ratio),
     },
     { key: 'created', header: t('runs.created'), render: (r) => new Date(r.created_at * 1000).toLocaleString() },
     {
@@ -161,7 +175,7 @@ export function RunHistory({
         }}
         rowClassName={(r) =>
           [
-            openRunId === r.id || openFactorRunId === r.id ? 'row-open' : '',
+            openRunId === r.id || openFactorRunId === r.id || openMineRunId === r.id ? 'row-open' : '',
             openable(r) ? 'row-selectable' : 'row-static',
           ]
             .filter(Boolean)

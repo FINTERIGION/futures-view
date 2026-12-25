@@ -46,6 +46,9 @@ export type IconName =
   | 'minimize'
   | 'target'
   | 'arrow-up-right'
+  | 'sparkles'
+  | 'code'
+  | 'eye'
 
 /** Path data only -- every icon shares the viewBox, stroke and cap settings
  * set on the <svg> below, which is what keeps the set looking like a set. */
@@ -82,6 +85,9 @@ const PATHS: Record<IconName, string> = {
   minimize: 'M6.4 2.8v3.6H2.8M9.6 2.8v3.6h3.6M6.4 13.2V9.6H2.8M9.6 13.2V9.6h3.6',
   target: 'M8 2.2a5.8 5.8 0 1 0 0 11.6A5.8 5.8 0 0 0 8 2.2M8 5.4a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2M8 1v2M8 13v2M1 8h2M13 8h2',
   'arrow-up-right': 'M4.5 11.5 11.5 4.5M6 4.5h5.5V10',
+  sparkles: 'M8 2.2 9.2 5.8 12.8 7 9.2 8.2 8 11.8 6.8 8.2 3.2 7 6.8 5.8zM12.6 10.6l.5 1.4 1.4.5-1.4.5-.5 1.4-.5-1.4-1.4-.5 1.4-.5z',
+  code: 'M5.4 4.8 2.2 8l3.2 3.2M10.6 4.8 13.8 8l-3.2 3.2M9.2 3.4 6.8 12.6',
+  eye: 'M1.8 8s2.4-4 6.2-4 6.2 4 6.2 4-2.4 4-6.2 4-6.2-4-6.2-4zM8 6.2a1.8 1.8 0 1 0 0 3.6 1.8 1.8 0 0 0 0-3.6',
 }
 
 export function Icon({

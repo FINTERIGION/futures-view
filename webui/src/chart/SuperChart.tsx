@@ -2,7 +2,7 @@ import { useQueries, useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, errorMessage } from '../api/client'
-import { dataApi, indicatorsApi, productsApi, runsApi } from '../api/endpoints'
+import { dataApi, indicatorsApi, miningApi, productsApi, runsApi } from '../api/endpoints'
 import type { IndicatorInfo, IndicatorValues, RunDetail } from '../api/types'
 import { nearestCategory } from '../charts/align'
 import {
@@ -76,6 +76,8 @@ export function SuperChart() {
     factorRunId,
     setFactorRunId,
     showFactorOverlay,
+    mineOverlay,
+    setMineOverlay,
   } = useWorkspace()
 
   const [zoomCommand, setZoomCommand] = useState<ZoomCommand | null>(null)
@@ -144,7 +146,7 @@ export function SuperChart() {
   const { data: factorRun, error: factorRunError } = useQuery<RunDetail>({
     queryKey: ['run', factorRunId],
     queryFn: () => runsApi.get(factorRunId as string),
-    enabled: factorRunId !== null && showFactorOverlay,
+    enabled: factorRunId !== null && showFactorOverlay && mineOverlay === null,
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
@@ -154,7 +156,8 @@ export function SuperChart() {
   }, [factorRunError, setFactorRunId])
 
   const symbolHasFactor = Boolean(
-    showFactorOverlay &&
+    mineOverlay === null &&
+      showFactorOverlay &&
       factorRun?.kind === 'factor' &&
       factorRun.symbols_with_factor?.includes(chartSymbol),
   )
@@ -165,7 +168,101 @@ export function SuperChart() {
     staleTime: 5 * 60 * 1000,
   })
 
+  const symbolInMineOverlay = Boolean(mineOverlay && mineOverlay.symbols.includes(chartSymbol))
+  const { data: mineRunSeries, error: mineRunSeriesError } = useQuery({
+    queryKey: [
+      'mine-overlay-run',
+      mineOverlay?.source === 'run' ? mineOverlay.runId : null,
+      mineOverlay?.source === 'run' ? mineOverlay.candidateId : null,
+      chartSymbol,
+    ],
+    queryFn: () =>
+      runsApi.mineSeries(
+        (mineOverlay as Extract<typeof mineOverlay, { source: 'run' }>).runId,
+        (mineOverlay as Extract<typeof mineOverlay, { source: 'run' }>).candidateId,
+        chartSymbol,
+      ),
+    enabled: Boolean(mineOverlay?.source === 'run' && symbolInMineOverlay),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (mineRunSeriesError instanceof ApiError && mineRunSeriesError.status === 404) setMineOverlay(null)
+  }, [mineRunSeriesError, setMineOverlay])
+
+  const { data: mineSandboxEval } = useQuery({
+    queryKey: [
+      'mine-overlay-sandbox',
+      mineOverlay?.source === 'sandbox' ? mineOverlay.expr : null,
+      mineOverlay?.source === 'sandbox' ? mineOverlay.direction : null,
+      mineOverlay?.source === 'sandbox' ? mineOverlay.mode : null,
+      mineOverlay?.source === 'sandbox' ? mineOverlay.start : null,
+      mineOverlay?.source === 'sandbox' ? mineOverlay.end : null,
+      mineOverlay?.source === 'sandbox' ? mineOverlay.symbols.join(',') : null,
+      chartSymbol,
+    ],
+    queryFn: () => {
+      const ov = mineOverlay as Extract<NonNullable<typeof mineOverlay>, { source: 'sandbox' }>
+      return miningApi.evalExpr({
+        expr: ov.expr,
+        direction: ov.direction,
+        symbols: ov.symbols,
+        start: ov.start,
+        end: ov.end,
+        roll_mode: ov.rollMode,
+        mode: ov.mode,
+        split_mode: ov.splitMode,
+        train_ratio: ov.trainRatio,
+        val_ratio: ov.valRatio,
+        val_start: ov.valStart,
+        oos_start: ov.oosStart,
+        horizon: ov.horizon,
+        rebalance_days: ov.rebalanceDays,
+        preprocess: ov.preprocess,
+        cost_bps: ov.costBps,
+        ts_threshold: ov.tsThreshold,
+        preview_symbol: chartSymbol,
+      })
+    },
+    enabled: Boolean(mineOverlay?.source === 'sandbox' && symbolInMineOverlay),
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+
   const factorOverlay = useMemo(() => {
+    if (mineOverlay && symbolInMineOverlay) {
+      const seriesData =
+        mineOverlay.source === 'run'
+          ? mineRunSeries
+            ? {
+                dates: mineRunSeries.dates,
+                signal: mineRunSeries.signal,
+                valStart: mineRunSeries.splits?.val_start ?? mineOverlay.splits?.valStart,
+                oosStart: mineRunSeries.splits?.oos_start ?? mineOverlay.splits?.oosStart,
+              }
+            : null
+          : mineSandboxEval?.preview_series
+            ? {
+                dates: mineSandboxEval.preview_series.dates,
+                signal: mineSandboxEval.preview_series.signal,
+                valStart: mineSandboxEval.splits?.val_start ?? mineOverlay.splits?.valStart,
+                oosStart: mineSandboxEval.splits?.oos_start ?? mineOverlay.splits?.oosStart,
+              }
+            : null
+      if (!seriesData) return null
+      const splitMarkers: Array<{ date: string; label: string }> = []
+      if (seriesData.valStart) splitMarkers.push({ date: seriesData.valStart, label: 'Val' })
+      if (seriesData.oosStart) splitMarkers.push({ date: seriesData.oosStart, label: 'OOS' })
+      const shortExpr = mineOverlay.expr.length > 52 ? `${mineOverlay.expr.slice(0, 52)}…` : mineOverlay.expr
+      return {
+        label: `${t('mining.previewPrefix')}: ${shortExpr}`,
+        dates: seriesData.dates,
+        signal: seriesData.signal,
+        isPreview: true,
+        splitMarkers,
+      }
+    }
     if (!symbolHasFactor || !factorSeries) return null
     const name = factorRun?.strategy ?? 'Factor'
     return {
@@ -173,7 +270,7 @@ export function SuperChart() {
       dates: factorSeries.dates,
       signal: factorSeries.signal,
     }
-  }, [symbolHasFactor, factorSeries, factorRun?.strategy])
+  }, [mineOverlay, symbolInMineOverlay, mineRunSeries, mineSandboxEval, symbolHasFactor, factorSeries, factorRun?.strategy, t])
 
   const subPanes = useMemo(
     () => selected.filter((info) => info.pane === 'sub').map((info) => `ind:${info.key}` as PaneKey),
@@ -236,14 +333,20 @@ export function SuperChart() {
     () => (runStart && runEnd ? { start: runStart, end: runEnd } : null),
     [runStart, runEnd],
   )
-  const activeFactorRun = showFactorOverlay && factorRun?.kind === 'factor' ? factorRun : null
+  const activeFactorRun = mineOverlay === null && showFactorOverlay && factorRun?.kind === 'factor' ? factorRun : null
   const factorStart = activeFactorRun?.start ?? null
   const factorEnd = activeFactorRun?.end ?? null
   const factorWindow = useMemo(
     () => (factorStart && factorEnd ? { start: factorStart, end: factorEnd } : null),
     [factorStart, factorEnd],
   )
-  const chartWindow = runWindow ?? factorWindow
+  const mineStart = mineOverlay?.start ?? null
+  const mineEnd = mineOverlay?.end ?? null
+  const mineWindow = useMemo(
+    () => (mineStart && mineEnd ? { start: mineStart, end: mineEnd } : null),
+    [mineStart, mineEnd],
+  )
+  const chartWindow = runWindow ?? mineWindow ?? factorWindow
   const bars = barsData?.bars
   const roll = chartSeries === 'weighted' ? rollData?.roll : undefined
   const signals = price?.signals
@@ -340,6 +443,18 @@ export function SuperChart() {
     dispatchZoom(range, null)
   }, [bars, factorWindow, dispatchZoom])
 
+  const focusMineWindow = useCallback(() => {
+    if (!bars || bars.length === 0 || !mineWindow) return
+    const range = dateWindowToPercent(
+      bars.map((b) => b.date),
+      mineWindow.start,
+      mineWindow.end,
+      10,
+    )
+    if (!range) return
+    dispatchZoom(range, null)
+  }, [bars, mineWindow, dispatchZoom])
+
   const selectRange = useCallback(
     (key: ChartRangeKey) => {
       if (!bars || bars.length === 0) return
@@ -423,6 +538,7 @@ export function SuperChart() {
       onFocusRunWindow={runWindow && bars && bars.length > 0 ? focusRunWindow : undefined}
       factorRun={activeFactorRun}
       onFocusFactorWindow={factorWindow && bars && bars.length > 0 ? focusFactorWindow : undefined}
+      onFocusMineWindow={mineWindow && bars && bars.length > 0 ? focusMineWindow : undefined}
     />
   )
 
@@ -494,6 +610,7 @@ export function SuperChart() {
     <div className="chart-area">
       {toolbar}
       {(Boolean(run && !symbolHasPrice) ||
+        Boolean(mineOverlay && !symbolInMineOverlay) ||
         Boolean(activeFactorRun && !symbolHasFactor) ||
         failed.length > 0 ||
         starved.length > 0 ||
@@ -506,6 +623,17 @@ export function SuperChart() {
               {run.symbols[0] && (
                 <button className="btn btn-sm" onClick={() => setChartSymbol(run.symbols[0])}>
                   {t('workspace.chartThisRunsSymbol', { symbol: run.symbols[0] })}
+                </button>
+              )}
+            </div>
+          )}
+          {mineOverlay && !symbolInMineOverlay && (
+            <div className="hint-banner">
+              <Icon name="sparkles" />
+              <span>{t('mining.previewNotOnThisSymbol')}</span>
+              {mineOverlay.symbols[0] && (
+                <button className="btn btn-sm" onClick={() => setChartSymbol(mineOverlay.symbols[0])}>
+                  {t('workspace.chartThisRunsSymbol', { symbol: mineOverlay.symbols[0] })}
                 </button>
               )}
             </div>

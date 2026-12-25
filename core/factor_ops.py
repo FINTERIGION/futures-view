@@ -19,14 +19,30 @@ from numpy.lib.stride_tricks import sliding_window_view
 
 __all__ = [
     'ts_returns',
+    'ts_delay',
+    'ts_delta',
     'ts_sma',
     'ts_ema',
     'ts_std',
+    'ts_min',
+    'ts_max',
+    'ts_argmax',
+    'ts_argmin',
+    'ts_corr',
+    'ts_cov',
+    'ts_slope',
+    'ts_decay_linear',
     'ts_ewma_vol',
     'ts_zscore',
     'ts_rank_pct',
     'ts_skew',
     'ts_forecast_scale',
+    'op_safe_div',
+    'op_signed_log',
+    'op_signed_power',
+    'op_abs',
+    'op_neg',
+    'op_sign',
     'cs_winsorize',
     'cs_rank_1d',
     'cs_rank',
@@ -82,6 +98,488 @@ def ts_returns(prices: np.ndarray, periods: int = 1, *, log: bool = True) -> np.
             vals = np.where(ok, np.where(ok, curr / prev - 1.0, np.nan), np.nan)
     out[:, periods:] = vals
     return out[0] if was_1d else out
+
+
+def ts_delay(mat: np.ndarray, periods: int = 1) -> np.ndarray:
+    """Strictly causal lag shift by ``periods`` bars along axis=1."""
+    if periods <= 0:
+        raise ValueError(f'periods must be positive, got {periods}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    if n_bars > periods:
+        out[:, periods:] = arr[:, :-periods]
+    return out[0] if was_1d else out
+
+
+def ts_delta(mat: np.ndarray, periods: int = 1) -> np.ndarray:
+    """Strictly causal ``periods``-bar difference ``x[t] - x[t - periods]``.
+
+    Dark/missing bars stay ``NaN`` in the output while the lagged reference at
+    ``t - periods`` causally carries forward the most recent finite value
+    ``<= t - periods``, matching :func:`ts_returns` on union calendars.
+    """
+    if periods <= 0:
+        raise ValueError(f'periods must be positive, got {periods}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    if n_bars <= periods:
+        return out[0] if was_1d else out
+
+    finite = np.isfinite(arr)
+    idx = np.where(finite, np.arange(n_bars, dtype='int64')[None, :], -1)
+    np.maximum.accumulate(idx, axis=1, out=idx)
+    safe_idx = np.maximum(idx, 0)
+    ffilled = np.where(idx >= 0, arr[np.arange(n_syms)[:, None], safe_idx], np.nan)
+
+    prev = ffilled[:, :-periods]
+    curr = arr[:, periods:]
+    ok = np.isfinite(prev) & np.isfinite(curr)
+    out[:, periods:] = np.where(ok, curr - prev, np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_min(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling minimum along axis=1, ignoring internal NaNs."""
+    if window <= 0:
+        raise ValueError(f'window must be positive, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(1, window if min_periods is None else min(int(min_periods), window))
+    if n_bars < req:
+        return out[0] if was_1d else out
+    if window == 1:
+        out = arr.copy()
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        finite = np.isfinite(sl)
+        cnt = finite.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            vals = np.where(finite[ok], sl[ok], np.inf)
+            out[ok, i] = np.min(vals, axis=1)
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        finite = np.isfinite(w)
+        cnt = finite.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            vals = np.where(finite, w, np.inf)
+            mn = np.min(vals, axis=2)
+            out[:, window - 1:] = np.where(ok, mn, np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_max(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling maximum along axis=1, ignoring internal NaNs."""
+    if window <= 0:
+        raise ValueError(f'window must be positive, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(1, window if min_periods is None else min(int(min_periods), window))
+    if n_bars < req:
+        return out[0] if was_1d else out
+    if window == 1:
+        out = arr.copy()
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        finite = np.isfinite(sl)
+        cnt = finite.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            vals = np.where(finite[ok], sl[ok], -np.inf)
+            out[ok, i] = np.max(vals, axis=1)
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        finite = np.isfinite(w)
+        cnt = finite.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            vals = np.where(finite, w, -np.inf)
+            mx = np.max(vals, axis=2)
+            out[:, window - 1:] = np.where(ok, mx, np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_argmax(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling argmax position normalized to ``[0, 1]`` (1 = most recent bar)."""
+    if window <= 1:
+        raise ValueError(f'window must be > 1, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(2, window if min_periods is None else min(int(min_periods), window))
+    if n_bars < req:
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        finite = np.isfinite(sl)
+        cnt = finite.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            # Reverse tie-break so latest occurrence of a tied maximum wins
+            rev = np.where(finite[ok], sl[ok], -np.inf)[:, ::-1]
+            pos = i - np.argmax(rev, axis=1)
+            out[ok, i] = pos.astype('float64') / float(max(1, i))
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        finite = np.isfinite(w)
+        cnt = finite.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            rev = np.where(finite, w, -np.inf)[:, :, ::-1]
+            pos = (window - 1) - np.argmax(rev, axis=2)
+            out[:, window - 1:] = np.where(ok, pos.astype('float64') / float(window - 1), np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_argmin(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling argmin position normalized to ``[0, 1]`` (1 = most recent bar)."""
+    if window <= 1:
+        raise ValueError(f'window must be > 1, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(2, window if min_periods is None else min(int(min_periods), window))
+    if n_bars < req:
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        finite = np.isfinite(sl)
+        cnt = finite.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            rev = np.where(finite[ok], sl[ok], np.inf)[:, ::-1]
+            pos = i - np.argmin(rev, axis=1)
+            out[ok, i] = pos.astype('float64') / float(max(1, i))
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        finite = np.isfinite(w)
+        cnt = finite.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            rev = np.where(finite, w, np.inf)[:, :, ::-1]
+            pos = (window - 1) - np.argmin(rev, axis=2)
+            out[:, window - 1:] = np.where(ok, pos.astype('float64') / float(window - 1), np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_cov(
+    a: np.ndarray,
+    b: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling sample covariance between panels ``a`` and ``b`` along axis=1."""
+    if window <= 1:
+        raise ValueError(f'window must be > 1, got {window}')
+    a2, a_1d = _as_2d(a)
+    b2, b_1d = _as_2d(b)
+    if a2.shape != b2.shape:
+        raise ValueError(f'Shape mismatch in ts_cov: {a2.shape} vs {b2.shape}')
+    was_1d = a_1d and b_1d
+    n_syms, n_bars = a2.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(2, min(window, max(3, window // 2) if min_periods is None else int(min_periods)))
+    if n_bars < req:
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sa = a2[:, :i + 1]
+        sb = b2[:, :i + 1]
+        vg = np.isfinite(sa) & np.isfinite(sb)
+        cnt = vg.sum(axis=1)
+        ok = np.isfinite(a2[:, i]) & np.isfinite(b2[:, i]) & (cnt >= req)
+        if np.any(ok):
+            vg_ok = vg[ok]
+            n = cnt[ok].astype('float64')
+            ma = np.where(vg_ok, sa[ok], 0.0).sum(axis=1) / n
+            mb = np.where(vg_ok, sb[ok], 0.0).sum(axis=1) / n
+            da = np.where(vg_ok, sa[ok] - ma[:, None], 0.0)
+            db = np.where(vg_ok, sb[ok] - mb[:, None], 0.0)
+            out[ok, i] = (da * db).sum(axis=1) / np.maximum(n - 1.0, 1.0)
+
+    if n_bars >= window:
+        wa = sliding_window_view(a2, window, axis=1)
+        wb = sliding_window_view(b2, window, axis=1)
+        vg = np.isfinite(wa) & np.isfinite(wb)
+        cnt = vg.sum(axis=2)
+        ok = np.isfinite(a2[:, window - 1:]) & np.isfinite(b2[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            n = np.maximum(cnt.astype('float64'), 1.0)
+            ma = np.where(vg, wa, 0.0).sum(axis=2) / n
+            mb = np.where(vg, wb, 0.0).sum(axis=2) / n
+            da = np.where(vg, wa - ma[:, :, None], 0.0)
+            db = np.where(vg, wb - mb[:, :, None], 0.0)
+            cov = (da * db).sum(axis=2) / np.maximum(cnt.astype('float64') - 1.0, 1.0)
+            out[:, window - 1:] = np.where(ok, cov, np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_corr(
+    a: np.ndarray,
+    b: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling Pearson correlation between panels ``a`` and ``b`` along axis=1."""
+    if window <= 1:
+        raise ValueError(f'window must be > 1, got {window}')
+    a2, a_1d = _as_2d(a)
+    b2, b_1d = _as_2d(b)
+    if a2.shape != b2.shape:
+        raise ValueError(f'Shape mismatch in ts_corr: {a2.shape} vs {b2.shape}')
+    was_1d = a_1d and b_1d
+    n_syms, n_bars = a2.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(3, min(window, max(4, window // 2) if min_periods is None else int(min_periods)))
+    if n_bars < req:
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sa = a2[:, :i + 1]
+        sb = b2[:, :i + 1]
+        vg = np.isfinite(sa) & np.isfinite(sb)
+        cnt = vg.sum(axis=1)
+        ok = np.isfinite(a2[:, i]) & np.isfinite(b2[:, i]) & (cnt >= req)
+        if np.any(ok):
+            vg_ok = vg[ok]
+            n = cnt[ok].astype('float64')
+            ma = np.where(vg_ok, sa[ok], 0.0).sum(axis=1) / n
+            mb = np.where(vg_ok, sb[ok], 0.0).sum(axis=1) / n
+            da = np.where(vg_ok, sa[ok] - ma[:, None], 0.0)
+            db = np.where(vg_ok, sb[ok] - mb[:, None], 0.0)
+            denom = np.sqrt((da * da).sum(axis=1) * (db * db).sum(axis=1))
+            with np.errstate(divide='ignore', invalid='ignore'):
+                c = np.where(denom > 1e-18, (da * db).sum(axis=1) / np.where(denom > 1e-18, denom, 1.0), np.nan)
+            out[ok, i] = np.clip(c, -1.0, 1.0)
+
+    if n_bars >= window:
+        wa = sliding_window_view(a2, window, axis=1)
+        wb = sliding_window_view(b2, window, axis=1)
+        vg = np.isfinite(wa) & np.isfinite(wb)
+        cnt = vg.sum(axis=2)
+        ok = np.isfinite(a2[:, window - 1:]) & np.isfinite(b2[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            n = np.maximum(cnt.astype('float64'), 1.0)
+            ma = np.where(vg, wa, 0.0).sum(axis=2) / n
+            mb = np.where(vg, wb, 0.0).sum(axis=2) / n
+            da = np.where(vg, wa - ma[:, :, None], 0.0)
+            db = np.where(vg, wb - mb[:, :, None], 0.0)
+            denom = np.sqrt((da * da).sum(axis=2) * (db * db).sum(axis=2))
+            good = ok & (denom > 1e-18)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                c = np.where(good, (da * db).sum(axis=2) / np.where(good, denom, 1.0), np.nan)
+            out[:, window - 1:] = np.where(good, np.clip(c, -1.0, 1.0), np.nan)
+    return out[0] if was_1d else out
+
+
+def ts_slope(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal rolling OLS linear trend slope (per-bar change) along axis=1."""
+    if window <= 1:
+        raise ValueError(f'window must be > 1, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(2, min(window, max(3, window // 2) if min_periods is None else int(min_periods)))
+    if n_bars < req:
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        vg = np.isfinite(sl)
+        cnt = vg.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            vg_ok = vg[ok]
+            n = cnt[ok].astype('float64')
+            x = np.arange(i + 1, dtype='float64')[None, :]
+            xm = np.where(vg_ok, x, 0.0).sum(axis=1) / n
+            ym = np.where(vg_ok, sl[ok], 0.0).sum(axis=1) / n
+            dx = np.where(vg_ok, x - xm[:, None], 0.0)
+            dy = np.where(vg_ok, sl[ok] - ym[:, None], 0.0)
+            vxx = (dx * dx).sum(axis=1)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                out[ok, i] = np.where(vxx > 1e-18, (dx * dy).sum(axis=1) / np.where(vxx > 1e-18, vxx, 1.0), np.nan)
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        vg = np.isfinite(w)
+        cnt = vg.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            x = np.arange(window, dtype='float64')[None, None, :]
+            n = np.maximum(cnt.astype('float64'), 1.0)
+            xm = np.where(vg, x, 0.0).sum(axis=2) / n
+            ym = np.where(vg, w, 0.0).sum(axis=2) / n
+            dx = np.where(vg, x - xm[:, :, None], 0.0)
+            dy = np.where(vg, w - ym[:, :, None], 0.0)
+            vxx = (dx * dx).sum(axis=2)
+            good = ok & (vxx > 1e-18)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                out[:, window - 1:] = np.where(
+                    good, (dx * dy).sum(axis=2) / np.where(good, vxx, 1.0), np.nan,
+                )
+    return out[0] if was_1d else out
+
+
+def ts_decay_linear(
+    mat: np.ndarray,
+    window: int,
+    *,
+    min_periods: int | None = None,
+) -> np.ndarray:
+    """Causal linearly decaying weighted moving average (weights ``1..window``)."""
+    if window <= 0:
+        raise ValueError(f'window must be positive, got {window}')
+    arr, was_1d = _as_2d(mat)
+    n_syms, n_bars = arr.shape
+    out = np.full((n_syms, n_bars), np.nan, dtype='float64')
+    req = max(1, window if min_periods is None else min(int(min_periods), window))
+    if n_bars < req:
+        return out[0] if was_1d else out
+    if window == 1:
+        out = arr.copy()
+        return out[0] if was_1d else out
+
+    prefix_end = min(n_bars, window - 1)
+    for i in range(req - 1, prefix_end):
+        sl = arr[:, :i + 1]
+        vg = np.isfinite(sl)
+        cnt = vg.sum(axis=1)
+        ok = np.isfinite(arr[:, i]) & (cnt >= req)
+        if np.any(ok):
+            wt = np.arange(1, i + 2, dtype='float64')[None, :]
+            vg_ok = vg[ok]
+            wsum = np.where(vg_ok, wt, 0.0).sum(axis=1)
+            num = np.where(vg_ok, sl[ok] * wt, 0.0).sum(axis=1)
+            out[ok, i] = np.where(wsum > 0.0, num / np.maximum(wsum, 1.0), np.nan)
+
+    if n_bars >= window:
+        w = sliding_window_view(arr, window, axis=1)
+        vg = np.isfinite(w)
+        cnt = vg.sum(axis=2)
+        ok = np.isfinite(arr[:, window - 1:]) & (cnt >= req)
+        if np.any(ok):
+            wt = np.arange(1, window + 1, dtype='float64')[None, None, :]
+            wsum = np.where(vg, wt, 0.0).sum(axis=2)
+            num = np.where(vg, w * wt, 0.0).sum(axis=2)
+            good = ok & (wsum > 0.0)
+            out[:, window - 1:] = np.where(good, num / np.where(good, wsum, 1.0), np.nan)
+    return out[0] if was_1d else out
+
+
+# ---------------------------------------------------------------------
+# Element-wise safe mathematical operators (for formulaic expressions)
+# ---------------------------------------------------------------------
+
+def op_safe_div(
+    a: np.ndarray,
+    b: np.ndarray,
+    *,
+    eps: float = 1e-12,
+    clip: float = 1e6,
+) -> np.ndarray:
+    """Element-wise division guarding against zero/tiny denominators and overflow."""
+    a_arr = np.asarray(a, dtype='float64')
+    b_arr = np.asarray(b, dtype='float64')
+    ok = np.isfinite(a_arr) & np.isfinite(b_arr) & (np.abs(b_arr) > eps)
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        raw = np.where(ok, a_arr / np.where(ok, b_arr, 1.0), np.nan)
+    good = np.isfinite(raw)
+    if clip > 0:
+        return np.where(good, np.clip(raw, -clip, clip), np.nan)
+    return np.where(good, raw, np.nan)
+
+
+def op_signed_log(a: np.ndarray) -> np.ndarray:
+    """Element-wise ``sign(x) * log1p(|x|)`` (safe for zero and negative values)."""
+    arr = np.asarray(a, dtype='float64')
+    ok = np.isfinite(arr)
+    with np.errstate(invalid='ignore', over='ignore'):
+        val = np.sign(arr) * np.log1p(np.abs(np.where(ok, arr, 0.0)))
+    return np.where(ok & np.isfinite(val), val, np.nan)
+
+
+def op_signed_power(a: np.ndarray, p: float) -> np.ndarray:
+    """Element-wise ``sign(x) * |x|^p`` with overflow protection."""
+    arr = np.asarray(a, dtype='float64')
+    exp = float(p)
+    if not math.isfinite(exp):
+        raise ValueError(f'Exponent must be finite, got {p!r}')
+    ok = np.isfinite(arr)
+    mag = np.where(ok, np.abs(arr), 0.0)
+    if exp < 0.0:
+        ok = ok & (mag > 1e-12)
+        mag = np.where(ok, mag, 1.0)
+    else:
+        mag = np.minimum(mag, 1e6)
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        val = np.sign(arr) * np.power(mag, exp)
+    good = ok & np.isfinite(val)
+    return np.where(good, np.clip(val, -1e6, 1e6), np.nan)
+
+
+def op_abs(a: np.ndarray) -> np.ndarray:
+    arr = np.asarray(a, dtype='float64')
+    return np.where(np.isfinite(arr), np.abs(arr), np.nan)
+
+
+def op_neg(a: np.ndarray) -> np.ndarray:
+    arr = np.asarray(a, dtype='float64')
+    return np.where(np.isfinite(arr), -arr, np.nan)
+
+
+def op_sign(a: np.ndarray) -> np.ndarray:
+    arr = np.asarray(a, dtype='float64')
+    return np.where(np.isfinite(arr), np.sign(arr), np.nan)
 
 
 def ts_sma(mat: np.ndarray, window: int, *, min_periods: int | None = None) -> np.ndarray:

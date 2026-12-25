@@ -10,6 +10,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 
 from web import store
+from web.routers.mining import evict_mine_run_cache, get_mined_candidate_series
 from web.serialize import annotate_inf_metrics, jsonable
 
 router = APIRouter(prefix='/api/runs', tags=['runs'])
@@ -46,7 +47,18 @@ def get_run(run_id: str):
     if row.get('kind') == 'factor':
         out['factor_report'] = jsonable(artifact.get('factor_report'))
         out['symbols_with_factor'] = sorted((artifact.get('series_by_symbol') or {}).keys())
+    if row.get('kind') == 'mine':
+        out['mine_report'] = jsonable(artifact.get('mine_report'))
     return out
+
+
+@router.get('/{run_id}/mine/{candidate_id}/series/{symbol}')
+def get_run_mine_candidate_series(run_id: str, candidate_id: str, symbol: str):
+    row = store.get_run(run_id)
+    if row is None or row.get('kind') != 'mine':
+        raise HTTPException(status_code=404, detail=f'Unknown mining run {run_id!r}')
+    artifact = store.get_artifact(run_id) or {}
+    return jsonable(get_mined_candidate_series(row, artifact, candidate_id, symbol))
 
 
 @router.get('/{run_id}/factor/{symbol}')
@@ -83,4 +95,5 @@ def delete_run(run_id: str):
         raise HTTPException(status_code=409, detail=str(e)) from e
     if not ok:
         raise HTTPException(status_code=404, detail=f'Unknown run {run_id!r}')
+    evict_mine_run_cache(run_id)
     return {'deleted': run_id}

@@ -35,7 +35,8 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | **Alert Notifications Modal** | Opened from the top-right bell button (centered floating dialog alongside Web Access and Keyboard Shortcuts). Configure global weekday reminder time(s), Telegram Bot (with optional reverse-proxy API base & proxy) or Generic JSON Webhook channels, trigger manual update & push (with capital sizing & roll reminder sections), and inspect delivery history. |
 | **Backtest Tab** | Run discovered strategies over selected universe (with one-click "Apply recommended" when a strategy declares `recommended_symbols`), date window, and collapsible Execution & Risk settings (`roll_mode`, `limit_lock_pct`, `min_volume`); view metrics (including limit-lock & liquidity flags), equity curve, trade log, and breakdowns by symbol and exit reason. |
 | **Factors Tab** | Evaluate single or multi-factor CTA composites in Cross-Sectional (`CS`) or Time-Series (`TS`) mode; inspect RankIC/ICIR, Newey-West `t`-stat, horizon decay, quantile monotonicity, gross vs net equity, by-year/by-symbol tables, correlation heatmap, and library redundancy warnings; overlay factor signals onto a main-chart sub-pane or click **Run in Backtest** to prefill `factor_portfolio`. |
-| **History Tab** | Browse past strategy backtests and factor evaluations stored in `results/webpanel.db` (filterable by type); click to restore form parameters and overlay fills or factor sub-panes on the chart, or delete runs. |
+| **Mining Tab** | Discover formulaic CTA factors via Template Grid, Strongly-Typed GP, or Hybrid search with visual `Train / Embargo / Val / Embargo / OOS` splits (or 3-fold Walk-Forward); inspect evolution curves, overfit scatter, pool/library correlation heatmaps, BH-FDR `q`-values, and rule-based explanations; temporarily overlay any candidate (or Expression Sandbox formula) directly onto the main candlestick chart with `Val`/`OOS` split markers, or export as a tunable `factors/<key>.py` plugin with one-click hot-reload. |
+| **History Tab** | Browse past strategy backtests, factor evaluations, and mining runs stored in `results/webpanel.db` (filterable by type); click to restore form parameters and overlay fills or factor sub-panes on the chart, or delete runs. |
 
 ## Keyboard Shortcuts
 
@@ -60,6 +61,8 @@ cd webui && npm run dev                    # Vite dev server on :5173 (proxies /
 | `/api/strategies`, `/api/strategies/{key}`, `/api/strategies/reload` | `GET, POST` | Strategy catalog, single-strategy metadata, parameter spaces, and module hot-reload |
 | `/api/indicators`, `/api/indicators/{key}`, `/api/indicators/reload` | `GET, POST` | Indicator catalog, single-indicator metadata, and module hot-reload |
 | `/api/factors`, `/api/factors/{key}`, `/api/factors/reload`, `/api/factors/evaluate` | `GET, POST` | Factor catalog, metadata, hot-reload, and background CS/TS factor evaluation jobs |
+| `/api/mining/{meta,run,eval-expr,export/preview,export}` | `GET, POST` | Factor mining metadata, background Template/GP/Hybrid mining jobs, expression sandbox, and safe `factors/<key>.py` plugin export |
+| `/api/runs/{run_id}/mine/{candidate_id}/series/{symbol}` | `GET` | Lazy cached candidate series + split markers for temporary main-chart sub-pane preview |
 | `/api/products/{code}/indicators/{key}` | `GET` | Standalone indicator calculation (`?series=weighted\|main\|main_adj\|m01..m12&p=name=value`) |
 | `/api/backtest` | `POST` | Start background backtest job (`roll_mode`, `limit_lock_pct`, `min_volume` persisted on run `config`) |
 | `/api/alerts/preview` | `POST` | Compute capital-aware last-bar signal snapshot (`cash`, optional `start`, roll notices; optionally persisting onto a saved monitor) |

@@ -78,7 +78,21 @@ python main.py backtest --strategy factor_portfolio \
   --param factor_spec="vol_adj_momentum:1,term_structure_carry:1" \
   --param mode=cs --param rebalance_days=5 \
   --symbols SA FG CF C RB HC I JM MA TA --cash 200000 --slippage 1
+
+# Automated formulaic CTA factor mining (Template Grid / Strongly-Typed GP / Hybrid)
+python main.py mine \
+  --mode cs --method hybrid --split-mode holdout \
+  --symbols SA FG CF C RB HC I JM MA TA \
+  --start 2020-01-01 --end 2026-12-31 \
+  --horizon 5 --generations 15 --population 160 --top-k 20
 ```
+
+## Factor Mining (`core.factor_expr` & `core.factor_mine`)
+
+- **Strongly-Typed Expression Engine (`core.factor_expr`)**: Safe recursive-descent parser (no `eval`) over strictly causal `(n_symbols, n_bars)` panels with static `panel` / `window` / `scalar` typing, futures-native primitives (`open..close`, `ret1`, `intraday_ret`, `hl_range`, `close_pos`, `volume`, `oi`, `vol_chg`, `oi_chg`, `vol_oi_ratio`, `carry`, `basis_ret`), DAG common-subexpression memoization (CSE), rule-based bilingual explanations, and clean `factors/<key>.py` plugin code generation (optionally extracting window constants into tunable `params`/`space`).
+- **Search Engines & Anti-Overfitting (`core.factor_mine`)**:
+  - Methods: `template` (curated 1st/2nd-order CTA templates), `gp` (pure-NumPy strongly-typed GP with warm-start seeds, bloat control, and structural/behavioral dedup), and `hybrid` (template warm-start GP).
+  - Temporal splits: mandatory `Train / Embargo / Val / Embargo / OOS` (`embargo = horizon + 1`) or 3-fold expanding `walk_forward` + untouched OOS. Direction sign is frozen strictly on Train; pool selection runs strictly on Val; OOS is audited once with Benjamini-Hochberg FDR `q`-values and redundancy checks against `factors/`.
 
 ## HTTP API
 
@@ -89,3 +103,9 @@ python main.py backtest --strategy factor_portfolio \
 | `/api/factors/reload` | `POST` | Hot-reload `factors/` modules (`409 Conflict` if any background job is active) |
 | `/api/factors/evaluate` | `POST` | Start background factor evaluation job (persisted as `kind='factor'` in `runs`) |
 | `/api/runs/{run_id}/factor/{symbol}` | `GET` | Lazy per-symbol factor time series (`dates`, `raw`, `signal`) for main-chart sub-pane overlay |
+| `/api/mining/meta` | `GET` | Typed feature groups, operator signatures, window presets, and protected built-in keys |
+| `/api/mining/run` | `POST` | Start background CTA factor mining job (`kind='mine'`; cancelling gracefully preserves discovered pool) |
+| `/api/mining/eval-expr` | `POST` | Synchronous expression sandbox evaluation on Train/Val/OOS + optional preview symbol series |
+| `/api/runs/{run_id}/mine/{candidate_id}/series/{symbol}` | `GET` | Lazy cached candidate time series for temporary main-chart sub-pane preview (with `Val`/`OOS` splits) |
+| `/api/mining/export/preview` | `POST` | Dry-run `factors/<key>.py` code generation and collision check |
+| `/api/mining/export` | `POST` | Atomically export mined formula to `factors/<key>.py` and hot-reload (`409` if job active; built-ins protected) |

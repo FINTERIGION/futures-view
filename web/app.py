@@ -25,7 +25,7 @@ from web.config import (
     DEV_ORIGINS, DISABLE_SCHEDULER_ENV, STATIC_DIR, UNSAFE_METHODS, allowed_hosts,
     allowed_origins, host_allowed, is_within, write_origin_allowed,
 )
-from web.routers import alerts, auth, backtest, data, factors, indicators, jobs, products, runs, strategies
+from web.routers import alerts, auth, backtest, data, factors, indicators, jobs, mining, products, runs, strategies
 from web.scheduler import scheduler as alert_scheduler
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(name)s %(message)s')
@@ -188,7 +188,7 @@ else:
         'Host header restricted to: %s', ', '.join(_ALLOWED_HOSTS),
     )
 
-for router in (auth, products, data, strategies, indicators, factors, backtest, alerts, runs, jobs):
+for router in (auth, products, data, strategies, indicators, factors, mining, backtest, alerts, runs, jobs):
     app.include_router(router.router)
 
 

@@ -25,7 +25,7 @@ import numpy as np
 
 from datafeed.roll_calendar import parse_contract_expiry
 
-__all__ = ['adjusted_ohlc', 'parse_feed_expiry', 'term_structure_carry']
+__all__ = ['adjusted_ohlc', 'basis_daily_returns', 'parse_feed_expiry', 'term_structure_carry']
 
 
 def parse_feed_expiry(code: str, asof) -> Optional[Tuple[int, int]]:
@@ -171,4 +171,99 @@ def term_structure_carry(
                 best_oi = oi
         if best_dm > 0 and best_px > 0:
             out[i] = math.log(near_px / best_px) * (12.0 / best_dm)
+    return out
+
+
+def basis_daily_returns(
+    panel,
+    dates: np.ndarray,
+    *,
+    min_months: int = 1,
+    max_months: int = 14,
+) -> np.ndarray:
+    """Strictly causal within-contract daily near-minus-far log return series.
+
+    Measures ``log(near[i] / near[prev]) - log(far[i] / far[prev])`` strictly
+    within the same physical contract pair so contract rolls and deferred-leg
+    OI switches never inject spurious jumps.
+    """
+    n_total = len(dates)
+    out = np.full(n_total, np.nan, dtype='float64')
+    contracts = [cs for cs in panel.contracts.values() if len(cs.live_bars)]
+    if len(contracts) < 2 or n_total < 2:
+        return out
+
+    by_bar: list[list[tuple[int, float, float, str, int]]] = [[] for _ in range(n_total)]
+    for cs in contracts:
+        first_bar = int(cs.live_bars[0])
+        if not (0 <= first_bar < n_total):
+            continue
+        exp = parse_feed_expiry(cs.code, dates[first_bar])
+        if exp is None:
+            continue
+        exp_months = exp[0] * 12 + exp[1]
+        for pos, bar in enumerate(cs.live_bars):
+            bi = int(bar)
+            if 0 <= bi < n_total:
+                c_px = float(cs.ohlcv[pos, 3])
+                oi = float(cs.ohlcv[pos, 5])
+                if math.isfinite(c_px) and c_px > 0.0:
+                    by_bar[bi].append((exp_months, c_px, oi, cs.code, pos))
+
+    last_valid_bar = -1
+    for i in range(n_total):
+        active = panel.contract_by_bar[i]
+        items = by_bar[i]
+        if not active or len(items) < 2:
+            continue
+        near = next((it for it in items if it[3] == active), None)
+        if near is None:
+            continue
+        near_m, near_px, _, near_code, near_pos = near
+        best_px = 0.0
+        best_oi = -1.0
+        best_code = ''
+        best_pos = -1
+        for exp_m, px, oi, code, pos in items:
+            if code == active or not (math.isfinite(oi) and oi > 0.0):
+                continue
+            dm = exp_m - near_m
+            if min_months <= dm <= max_months and oi > best_oi:
+                best_px = px
+                best_oi = oi
+                best_code = code
+                best_pos = pos
+        if not best_code or best_px <= 0.0:
+            continue
+
+        near_cs = panel.contracts[near_code]
+        far_cs = panel.contracts[best_code]
+        prev_near_px = math.nan
+        prev_far_px = math.nan
+
+        if (
+            near_pos > 0
+            and best_pos > 0
+            and int(near_cs.live_bars[near_pos - 1]) == i - 1
+            and int(far_cs.live_bars[best_pos - 1]) == i - 1
+        ):
+            prev_near_px = float(near_cs.ohlcv[near_pos - 1, 3])
+            prev_far_px = float(far_cs.ohlcv[best_pos - 1, 3])
+        elif last_valid_bar >= 0:
+            rn = near_cs.row_at(last_valid_bar)
+            rf = far_cs.row_at(last_valid_bar)
+            if rn is not None and rf is not None:
+                prev_near_px = float(rn[3])
+                prev_far_px = float(rf[3])
+
+        if (
+            math.isfinite(prev_near_px)
+            and prev_near_px > 0.0
+            and math.isfinite(prev_far_px)
+            and prev_far_px > 0.0
+        ):
+            out[i] = math.log(near_px / prev_near_px) - math.log(best_px / prev_far_px)
+            last_valid_bar = i
+        elif last_valid_bar < 0:
+            last_valid_bar = i
     return out

@@ -55,6 +55,7 @@ export function ChartWorkspace() {
     universe,
     setRunId,
     setFactorRunId,
+    setMineRunId,
     editingProduct,
     setEditingProduct,
   } = useWorkspace()
@@ -135,6 +136,30 @@ export function ChartWorkspace() {
       if (claimed) setFactorRunId(claimed)
     }
   }, [factorState, lifecycle, queryClient, setFactorRunId, toast, t])
+
+  const mineState = jobs.mine.state
+  useEffect(() => {
+    if (!mineState || !['done', 'error', 'cancelled'].includes(mineState.status)) return
+    const res = mineState.result as { run_id?: string; early_stopped?: boolean; candidates_count?: number } | undefined
+    const hasPartial = mineState.status === 'cancelled' && Number(res?.candidates_count ?? 0) > 0
+    if (lifecycle.claimAnnouncement(`mine:${mineState.id}:${mineState.status}`)) {
+      if (mineState.status === 'done' || hasPartial) {
+        void queryClient.invalidateQueries({ queryKey: ['runs'] })
+      }
+      if (mineState.status === 'error') {
+        toast.push({ kind: 'error', title: t('mining.runFailed'), message: mineState.error ?? undefined })
+      } else if (hasPartial) {
+        toast.push({ kind: 'info', title: t('mining.runEarlyStopped') })
+      } else if (mineState.status === 'done') {
+        toast.push({ kind: 'success', title: t('mining.runFinished') })
+      }
+    }
+    if (mineState.status === 'done' || hasPartial) {
+      const fallbackRunId = res?.run_id ?? null
+      const claimed = lifecycle.claimMineRun(fallbackRunId)
+      if (claimed) setMineRunId(claimed)
+    }
+  }, [mineState, lifecycle, queryClient, setMineRunId, toast, t])
 
   const dataState = jobs.data.state
   useEffect(() => {

@@ -34,6 +34,8 @@ export interface FactorOverlayLayer {
   label: string
   dates: string[]
   signal: (number | null)[]
+  isPreview?: boolean
+  splitMarkers?: Array<{ date: string; label: string }>
 }
 
 export interface SuperChartInput {
@@ -139,6 +141,9 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
 
   const windowStart = input.window ? nearestCategory(dates, input.window.start, 'ceil') : null
   const windowEnd = input.window ? nearestCategory(dates, input.window.end, 'floor') : null
+  const splitMarks = (input.factorOverlay?.splitMarkers ?? [])
+    .map((m) => ({ x: nearestCategory(dates, m.date, 'ceil'), label: m.label }))
+    .filter((m): m is { x: string; label: string } => Boolean(m.x))
 
   const LEFT = 58
   const RIGHT = 18
@@ -308,15 +313,36 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
                 ],
               }
             : undefined,
-        markLine: rollBoundaries.length
-          ? {
-              symbol: 'none',
-              silent: true,
-              lineStyle: { color: ink.axis, type: 'dashed', width: 1, opacity: 0.45 },
-              label: { show: false },
-              data: rollBoundaries.map((d) => ({ xAxis: d })),
-            }
-          : undefined,
+        markLine:
+          rollBoundaries.length || splitMarks.length
+            ? {
+                symbol: 'none',
+                silent: true,
+                lineStyle: { color: ink.axis, type: 'dashed', width: 1, opacity: 0.45 },
+                label: { show: false },
+                data: [
+                  ...rollBoundaries.map((d) => ({ xAxis: d })),
+                  ...splitMarks.map((m) => ({
+                    xAxis: m.x,
+                    lineStyle: {
+                      color: m.label === 'OOS' ? (dark ? '#34d399' : '#059669') : (dark ? '#fbbf24' : '#d97706'),
+                      type: 'dashed',
+                      width: 1.25,
+                      opacity: 0.85,
+                    },
+                    label: {
+                      show: true,
+                      position: 'insideEndTop',
+                      formatter: m.label,
+                      fontSize: 10,
+                      fontWeight: 600,
+                      color: m.label === 'OOS' ? (dark ? '#34d399' : '#059669') : (dark ? '#fbbf24' : '#d97706'),
+                      padding: [1, 4],
+                    },
+                  })),
+                ],
+              }
+            : undefined,
         markArea:
           windowStart && windowEnd
             ? {
@@ -346,7 +372,7 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         const idx = at.get(d)
         return idx === undefined ? null : fo.signal[idx]
       })
-      const color = resolveColor(5, dark, 5)
+      const color = resolveColor(fo.isPreview ? 2 : 5, dark, fo.isPreview ? 2 : 5)
       series.push({
         name: fo.label,
         type: 'line',
@@ -356,16 +382,30 @@ export function superChartOption(input: SuperChartInput): EChartsOption {
         showSymbol: false,
         lineStyle: { color, width: 1.5 },
         itemStyle: { color },
-        areaStyle: { color, opacity: 0.08 },
+        areaStyle: { color, opacity: fo.isPreview ? 0.12 : 0.08 },
         tooltip: {
           valueFormatter: (v: unknown) => (typeof v === 'number' ? v.toFixed(3) : '--'),
         },
         markLine: {
           symbol: 'none',
           silent: true,
-          lineStyle: { color: ink.axis, type: 'dashed', width: 1, opacity: 0.55 },
-          label: { show: false },
-          data: [{ yAxis: 0 }],
+          data: [
+            {
+              yAxis: 0,
+              lineStyle: { color: ink.axis, type: 'dashed', width: 1, opacity: 0.55 },
+              label: { show: false },
+            },
+            ...splitMarks.map((m) => ({
+              xAxis: m.x,
+              lineStyle: {
+                color: m.label === 'OOS' ? (dark ? '#34d399' : '#059669') : (dark ? '#fbbf24' : '#d97706'),
+                type: 'dashed',
+                width: 1.25,
+                opacity: 0.85,
+              },
+              label: { show: false },
+            })),
+          ],
         },
       })
     } else if (pane.startsWith('ind:')) {

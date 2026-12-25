@@ -271,6 +271,290 @@ export interface FactorSymbolSeries {
 }
 
 // -------------------------------------------------------------------------
+// Factor Mining
+// -------------------------------------------------------------------------
+
+export type MineMethod = 'template' | 'gp' | 'hybrid'
+export type MineSplitMode = 'holdout' | 'walk_forward'
+export type MineObjective = 'icir' | 'sharpe' | 'ic' | 'composite'
+export type MineFeatureGroup = 'ohlc' | 'flow' | 'term_structure'
+export type MineOpGroup = 'trend' | 'extremes' | 'volatility_corr' | 'cross_section' | 'math'
+export type MineCandidateStatus = 'passed' | 'oos_decay' | 'high_corr' | 'high_turnover'
+
+export interface MiningFeatureMeta {
+  name: string
+  label_zh: string
+  label_en: string
+  desc_zh: string
+  desc_en: string
+}
+
+export interface MiningOpMeta {
+  name: string
+  label_zh: string
+  label_en: string
+  signature: string
+  arg_types: string[]
+  min_window: number
+  max_window: number
+  cs_only: boolean
+  infix: string | null
+}
+
+export interface MiningMeta {
+  feature_groups: Array<{
+    key: MineFeatureGroup
+    label_zh: string
+    label_en: string
+    features: MiningFeatureMeta[]
+  }>
+  op_groups: Array<{
+    key: MineOpGroup
+    label_zh: string
+    label_en: string
+    cs_only: boolean
+    ops: MiningOpMeta[]
+  }>
+  default_windows: number[]
+  window_presets: Record<string, number[]>
+  protected_keys: string[]
+}
+
+export interface MineRunParams {
+  symbols: string[]
+  start: string
+  end: string
+  roll_mode?: RollMode
+  mode: FactorMode
+  method: MineMethod
+  split_mode?: MineSplitMode
+  train_ratio?: number
+  val_ratio?: number
+  val_start?: string | null
+  oos_start?: string | null
+  feature_groups?: MineFeatureGroup[]
+  op_groups?: MineOpGroup[]
+  windows?: number[]
+  horizon?: number
+  rebalance_days?: number
+  preprocess?: FactorPreprocess
+  cost_bps?: number
+  vol_window?: number
+  ts_threshold?: number
+  objective?: MineObjective
+  max_corr?: number
+  exclude_library_redundant?: boolean
+  use_pool_orthogonal?: boolean
+  max_depth?: number
+  max_nodes?: number
+  max_turnover?: number
+  parsimony?: number
+  population_size?: number
+  generations?: number
+  seed?: number
+  top_k?: number
+  custom_seeds?: string[]
+}
+
+export interface ExprEvalParams {
+  expr: string
+  symbols: string[]
+  start: string
+  end: string
+  roll_mode?: RollMode
+  mode: FactorMode
+  split_mode?: MineSplitMode
+  train_ratio?: number
+  val_ratio?: number
+  val_start?: string | null
+  oos_start?: string | null
+  horizon?: number
+  rebalance_days?: number
+  preprocess?: FactorPreprocess
+  cost_bps?: number
+  vol_window?: number
+  ts_threshold?: number
+  direction?: 1 | -1
+  preview_symbol?: string
+}
+
+export interface MiningExportParams {
+  key: string
+  expr: string
+  label?: string
+  category?: 'momentum' | 'carry' | 'volatility' | 'flow' | 'mean_reversion' | 'custom'
+  mode?: 'cs' | 'ts' | 'both'
+  direction?: 1 | -1
+  parameterize_windows?: boolean
+  overwrite_custom?: boolean
+  description?: string
+}
+
+export interface MiningExportPreview {
+  key: string
+  class_name: string
+  filename: string
+  expr: string
+  params: Record<string, number>
+  code: string
+  exists: boolean
+}
+
+export interface MiningExportResult {
+  exported: boolean
+  key: string
+  class_name: string
+  filename: string
+  params: Record<string, number>
+  factors: string[]
+  failed: Record<string, string>
+}
+
+export interface MineSplitSummary {
+  split_mode: MineSplitMode
+  embargo: number
+  n_bars: number
+  train_bars: number
+  val_bars: number
+  oos_bars: number
+  train_start: string
+  train_end: string
+  val_start: string
+  val_end: string
+  oos_start: string
+  oos_end: string
+  folds: Array<{
+    fold: number
+    train_start: string
+    train_end: string
+    val_start: string
+    val_end: string
+  }>
+}
+
+export interface MineSegmentMetrics {
+  rank_ic_mean: number | null
+  rank_icir: number | null
+  nw_tstat: number | null
+  win_rate: number | null
+  net_sharpe: number | null
+  ann_return: number | null
+  max_drawdown: number | null
+  ann_turnover: number | null
+  coverage_pct: number
+}
+
+export interface MineAstNode {
+  kind: 'feature' | 'window' | 'scalar' | 'op'
+  name?: string
+  op?: string
+  value?: number
+  label_zh?: string
+  label_en?: string
+  args?: MineAstNode[]
+}
+
+export interface MineCandidate {
+  id: string
+  rank: number
+  expr: string
+  direction: 1 | -1
+  source: string
+  status: MineCandidateStatus
+  explanation_zh: string
+  explanation_en: string
+  ast: MineAstNode
+  stats: {
+    nodes: number
+    depth: number
+    max_lookback: number
+    features: string[]
+    ops: string[]
+  }
+  train: MineSegmentMetrics
+  val: MineSegmentMetrics
+  oos: MineSegmentMetrics
+  oos_retention: number | null
+  fdr_q: number | null
+  max_lib_corr: number
+  max_lib_key: string | null
+  most_similar_lib: Array<{
+    key: string
+    label: string
+    category: string
+    signal_corr: number
+    redundant: boolean
+  }>
+  equity: (number | null)[]
+  by_year: Array<{
+    year: number
+    rank_ic_mean: number | null
+    rank_icir: number | null
+    ann_return: number | null
+    sharpe_ratio: number | null
+  }>
+}
+
+export interface MineEvolutionPoint {
+  gen: number
+  label: string
+  evaluated: number
+  cache_hit_rate: number
+  train_best: number | null
+  val_best: number | null
+  val_top5?: number | null
+  val_median: number | null
+}
+
+export interface MineReport {
+  mode: FactorMode
+  method: MineMethod
+  horizon: number
+  rebalance_days: number
+  preprocess: FactorPreprocess
+  cost_bps: number
+  ts_threshold: number
+  objective: MineObjective
+  max_corr: number
+  splits: MineSplitSummary
+  summary: Metrics
+  evolution: MineEvolutionPoint[]
+  candidates: MineCandidate[]
+  pool_composite: {
+    n_factors: number
+    dates: string[]
+    equity: (number | null)[]
+    train: Partial<MineSegmentMetrics>
+    val: Partial<MineSegmentMetrics>
+    oos: Partial<MineSegmentMetrics>
+  }
+  corr_matrices: {
+    pool_keys: string[]
+    pool_corr: (number | null)[][]
+    library_keys: string[]
+    library_corr: (number | null)[][]
+  }
+}
+
+export interface MineCandidateSeries {
+  symbol: string
+  candidate_id: string
+  expr: string
+  direction: 1 | -1
+  dates: string[]
+  raw: (number | null)[]
+  signal: (number | null)[]
+  splits?: MineSplitSummary | null
+}
+
+export interface ExprEvalResponse {
+  splits: MineSplitSummary
+  dates: string[]
+  candidate: MineCandidate
+  preview_series?: FactorSymbolSeries
+}
+
+// -------------------------------------------------------------------------
 
 /** How one of an indicator's series should be drawn.
  *
@@ -381,6 +665,30 @@ export interface BacktestConfig {
   buffer?: number
   ts_threshold?: number
   check_library_corr?: boolean
+  // Mining run config fields
+  method?: MineMethod
+  split_mode?: MineSplitMode
+  train_ratio?: number
+  val_ratio?: number
+  val_start?: string | null
+  oos_start?: string | null
+  feature_groups?: MineFeatureGroup[]
+  op_groups?: MineOpGroup[]
+  windows?: number[]
+  horizon?: number
+  objective?: MineObjective
+  max_corr?: number
+  exclude_library_redundant?: boolean
+  use_pool_orthogonal?: boolean
+  max_depth?: number
+  max_nodes?: number
+  max_turnover?: number
+  parsimony?: number
+  population_size?: number
+  generations?: number
+  seed?: number
+  top_k?: number
+  custom_seeds?: string[]
 }
 
 export interface RunSummary {
@@ -407,6 +715,7 @@ export interface RunDetail extends RunSummary {
   symbols_with_price: string[]
   factor_report?: FactorReport | null
   symbols_with_factor?: string[]
+  mine_report?: MineReport | null
 }
 
 export interface RunPrice {

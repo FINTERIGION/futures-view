@@ -11,12 +11,20 @@ import type {
   Coverage,
   DeliveryResult,
   ExchangeMeta,
+  ExprEvalParams,
+  ExprEvalResponse,
   FactorEvaluateParams,
   FactorInfo,
   FactorSymbolSeries,
   IndicatorInfo,
   IndicatorValues,
   JobState,
+  MineCandidateSeries,
+  MineRunParams,
+  MiningExportParams,
+  MiningExportPreview,
+  MiningExportResult,
+  MiningMeta,
   NotifyChannel,
   NotifyChannelInput,
   NotifyProviderInfo,
@@ -85,6 +93,14 @@ export const factorsApi = {
   reload: () =>
     api.post<{ reloaded: boolean; factors: string[]; failed: Record<string, string> }>('/factors/reload'),
   evaluate: (body: FactorEvaluateParams) => api.post<{ job_id: string; run_id: string }>('/factors/evaluate', body),
+}
+
+export const miningApi = {
+  meta: () => api.get<MiningMeta>('/mining/meta'),
+  run: (body: MineRunParams) => api.post<{ job_id: string; run_id: string }>('/mining/run', body),
+  evalExpr: (body: ExprEvalParams) => api.post<ExprEvalResponse>('/mining/eval-expr', body),
+  exportPreview: (body: MiningExportParams) => api.post<MiningExportPreview>('/mining/export/preview', body),
+  exportFactor: (body: MiningExportParams) => api.post<MiningExportResult>('/mining/export', body),
 }
 
 export const indicatorsApi = {
@@ -177,6 +193,8 @@ export const runsApi = {
   get: (id: string) => api.get<RunDetail>(`/runs/${seg(id)}`),
   price: (id: string, symbol: string) => api.get<RunPrice>(`/runs/${seg(id)}/price/${seg(symbol)}`),
   factor: (id: string, symbol: string) => api.get<FactorSymbolSeries>(`/runs/${seg(id)}/factor/${seg(symbol)}`),
+  mineSeries: (id: string, candidateId: string, symbol: string) =>
+    api.get<MineCandidateSeries>(`/runs/${seg(id)}/mine/${seg(candidateId)}/series/${seg(symbol)}`),
   remove: (id: string) => api.del<{ deleted: string }>(`/runs/${seg(id)}`),
 }
 

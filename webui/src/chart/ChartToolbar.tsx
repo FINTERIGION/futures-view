@@ -56,6 +56,7 @@ export function ChartToolbar({
   onFocusRunWindow,
   factorRun,
   onFocusFactorWindow,
+  onFocusMineWindow,
 }: {
   product?: Product
   hudBar?: Bar | null
@@ -70,6 +71,7 @@ export function ChartToolbar({
   onFocusRunWindow?: () => void
   factorRun?: RunDetail | null
   onFocusFactorWindow?: () => void
+  onFocusMineWindow?: () => void
 }) {
   const { t } = useTranslation()
   const dark = useIsDarkMode()
@@ -84,6 +86,8 @@ export function ChartToolbar({
     factorRunId,
     showFactorOverlay,
     setShowFactorOverlay,
+    mineOverlay,
+    setMineOverlay,
   } = useWorkspace()
   const job = useJobSlot('backtest')
   const lifecycle = useJobLifecycle()
@@ -341,7 +345,57 @@ export function ChartToolbar({
           </div>
         )}
 
-        {factorRunId && showFactorOverlay && factorRun?.kind === 'factor' && (
+        {mineOverlay && (
+          <div className="run-overlay-pill mine-preview-pill">
+            <Icon name="sparkles" size={12} />
+            <span className="badge badge-accent">{t('mining.previewPrefix')}</span>
+            <span className="run-overlay-name mono" title={mineOverlay.expr}>
+              {mineOverlay.expr}
+            </span>
+            {mineOverlay.symbols.length > 1 && (
+              <select
+                className="run-overlay-select"
+                aria-label={t('factors.switchFactorSymbol')}
+                value={mineOverlay.symbols.includes(chartSymbol) ? chartSymbol : ''}
+                onChange={(e) => {
+                  if (e.target.value) setChartSymbol(e.target.value)
+                }}
+              >
+                {!mineOverlay.symbols.includes(chartSymbol) && (
+                  <option value="" disabled>
+                    {chartSymbol}
+                  </option>
+                )}
+                {mineOverlay.symbols.map((sym) => (
+                  <option key={sym} value={sym}>
+                    {sym}
+                  </option>
+                ))}
+              </select>
+            )}
+            {onFocusMineWindow && (
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost btn-icon"
+                onClick={onFocusMineWindow}
+                title={t('mining.focusMineWindow')}
+                aria-label={t('mining.focusMineWindow')}
+              >
+                <Icon name="target" size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={() => setMineOverlay(null)}
+            >
+              <Icon name="close" size={12} />
+              {t('mining.exitPreview')}
+            </button>
+          </div>
+        )}
+
+        {!mineOverlay && factorRunId && showFactorOverlay && factorRun?.kind === 'factor' && (
           <div className="run-overlay-pill">
             <Icon name="layers" size={12} />
             <span className="run-overlay-name" title={factorRun.strategy ?? undefined}>

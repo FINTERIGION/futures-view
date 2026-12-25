@@ -6,10 +6,15 @@ import type {
   FactorMode,
   FactorPreprocess,
   FactorWeighting,
+  MineFeatureGroup,
+  MineMethod,
+  MineObjective,
+  MineOpGroup,
+  MineSplitMode,
   RollMode,
 } from '../api/types'
 
-export type DrawerTab = 'alerts' | 'backtest' | 'factors' | 'runs'
+export type DrawerTab = 'alerts' | 'backtest' | 'factors' | 'mining' | 'runs'
 
 export interface BacktestPrefill {
   strategy: string
@@ -52,6 +57,73 @@ export interface FactorPrefill {
   check_library_corr?: boolean
 }
 
+export interface MinePrefill {
+  symbols?: string[]
+  start?: string
+  end?: string
+  roll_mode?: RollMode
+  mode?: FactorMode
+  method?: MineMethod
+  split_mode?: MineSplitMode
+  train_ratio?: number
+  val_ratio?: number
+  val_start?: string | null
+  oos_start?: string | null
+  feature_groups?: MineFeatureGroup[]
+  op_groups?: MineOpGroup[]
+  windows?: number[]
+  horizon?: number
+  rebalance_days?: number
+  preprocess?: FactorPreprocess
+  cost_bps?: number
+  ts_threshold?: number
+  objective?: MineObjective
+  max_corr?: number
+  exclude_library_redundant?: boolean
+  use_pool_orthogonal?: boolean
+  max_depth?: number
+  population_size?: number
+  generations?: number
+  seed?: number
+  top_k?: number
+  custom_seeds?: string[]
+}
+
+export type MineChartOverlay =
+  | {
+      source: 'run'
+      runId: string
+      candidateId: string
+      expr: string
+      direction: 1 | -1
+      mode: FactorMode
+      symbols: string[]
+      start: string
+      end: string
+      splits?: { valStart?: string; oosStart?: string }
+    }
+  | {
+      source: 'sandbox'
+      expr: string
+      direction: 1 | -1
+      mode: FactorMode
+      preprocess: FactorPreprocess
+      rollMode: RollMode
+      horizon: number
+      rebalanceDays: number
+      costBps: number
+      tsThreshold: number
+      splitMode: MineSplitMode
+      trainRatio: number
+      valRatio: number
+      valStart?: string | null
+      oosStart?: string | null
+      symbols: string[]
+      start: string
+      end: string
+      splits?: { valStart?: string; oosStart?: string }
+    }
+
 export interface ChartFocusRange {
   symbol: string
   startDate: string
@@ -83,8 +155,14 @@ export interface WorkspaceState {
   factorRunId: string | null
   setFactorRunId: (id: string | null, options?: { openFactorTab?: boolean }) => void
 
+  mineRunId: string | null
+  setMineRunId: (id: string | null, options?: { openMiningTab?: boolean }) => void
+
   showFactorOverlay: boolean
   setShowFactorOverlay: (v: boolean) => void
+
+  mineOverlay: MineChartOverlay | null
+  setMineOverlay: (overlay: MineChartOverlay | null) => void
 
   drawerTab: DrawerTab
   setDrawerTab: (tab: DrawerTab) => void
@@ -119,6 +197,9 @@ export interface WorkspaceState {
 
   factorPrefill: Sequenced<FactorPrefill> | null
   prefillFactor: (value: FactorPrefill, factorRunId?: string) => void
+
+  minePrefill: Sequenced<MinePrefill> | null
+  prefillMine: (value: MinePrefill, mineRunId?: string) => void
 }
 
 export const WorkspaceContext = createContext<WorkspaceState | null>(null)

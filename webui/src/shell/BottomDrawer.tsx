@@ -9,6 +9,7 @@ import { useWorkspace, type DrawerTab } from './workspaceStore'
 
 const AlertPanel = lazy(() => import('../panels/AlertPanel').then((m) => ({ default: m.AlertPanel })))
 const FactorPanel = lazy(() => import('../panels/FactorPanel').then((m) => ({ default: m.FactorPanel })))
+const MiningPanel = lazy(() => import('../panels/MiningPanel').then((m) => ({ default: m.MiningPanel })))
 const HistoryPanel = lazy(() => import('../panels/HistoryPanel').then((m) => ({ default: m.HistoryPanel })))
 
 export function BottomDrawer() {
@@ -24,6 +25,7 @@ export function BottomDrawer() {
     setDrawerHeight,
     backtestPrefill,
     factorPrefill,
+    minePrefill,
   } = useWorkspace()
   const { onPointerDown, onHandleKeyDown } = useDrawerResize(drawerHeight, (next) => {
     if (drawerMaximized) setDrawerMaximized(false)
@@ -33,6 +35,7 @@ export function BottomDrawer() {
   const tabs: TabItem[] = [
     { key: 'backtest', label: t('workspace.tabBacktest') },
     { key: 'factors', label: t('workspace.tabFactors') },
+    { key: 'mining', label: t('workspace.tabMining') },
     { key: 'alerts', label: t('workspace.tabAlert') },
     { key: 'runs', label: t('workspace.tabRuns') },
   ]
@@ -105,7 +108,11 @@ export function BottomDrawer() {
           </button>
         </div>
       </div>
-      <div className={`bdrawer-body${drawerTab === 'backtest' || drawerTab === 'factors' ? ' is-split' : ''}`}>
+      <div
+        className={`bdrawer-body${
+          drawerTab === 'backtest' || drawerTab === 'factors' || drawerTab === 'mining' ? ' is-split' : ''
+        }`}
+      >
         {drawerTab === 'backtest' && <BacktestPanel key={backtestPrefill?.seq ?? 0} prefill={backtestPrefill?.value} />}
         {drawerTab !== 'backtest' && (
           <Suspense
@@ -116,6 +123,7 @@ export function BottomDrawer() {
             }
           >
             {drawerTab === 'factors' && <FactorPanel key={factorPrefill?.seq ?? 0} prefill={factorPrefill?.value} />}
+            {drawerTab === 'mining' && <MiningPanel key={minePrefill?.seq ?? 0} prefill={minePrefill?.value} />}
             {drawerTab === 'alerts' && <AlertPanel />}
             {drawerTab === 'runs' && <HistoryPanel />}
           </Suspense>

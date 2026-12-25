@@ -188,6 +188,168 @@ class FactorEvaluateRequest(BaseModel):
         return self
 
 
+class FactorMineRequest(BaseModel):
+    """Request payload for ``POST /api/mining/run``."""
+
+    symbols: List[str] = Field(min_length=1)
+    start: str
+    end: str
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
+    mode: Literal['cs', 'ts'] = 'cs'
+    method: Literal['template', 'gp', 'hybrid'] = 'hybrid'
+    split_mode: Literal['holdout', 'walk_forward'] = 'holdout'
+    train_ratio: float = Field(default=0.60, ge=0.20, le=0.80, allow_inf_nan=False)
+    val_ratio: float = Field(default=0.20, ge=0.10, le=0.50, allow_inf_nan=False)
+    val_start: Optional[str] = None
+    oos_start: Optional[str] = None
+    feature_groups: List[Literal['ohlc', 'flow', 'term_structure']] = Field(
+        default_factory=lambda: ['ohlc', 'flow', 'term_structure'], min_length=1,
+    )
+    op_groups: List[Literal['trend', 'extremes', 'volatility_corr', 'cross_section', 'math']] = Field(
+        default_factory=lambda: ['trend', 'extremes', 'volatility_corr', 'cross_section', 'math'], min_length=1,
+    )
+    windows: List[int] = Field(default_factory=lambda: [5, 10, 20, 40, 60, 120], min_length=1, max_length=12)
+    horizon: int = Field(default=5, ge=1, le=60)
+    rebalance_days: int = Field(default=5, ge=1, le=60)
+    preprocess: Literal[
+        'auto', 'rank', 'zscore', 'forecast', 'ts_zscore', 'ts_rank', 'sign', 'raw',
+    ] = 'auto'
+    cost_bps: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    vol_window: int = Field(default=20, ge=5, le=120)
+    ts_threshold: float = Field(default=0.0, ge=0.0, le=2.0, allow_inf_nan=False)
+    objective: Literal['icir', 'sharpe', 'ic', 'composite'] = 'icir'
+    max_corr: float = Field(default=0.70, ge=0.20, le=0.98, allow_inf_nan=False)
+    exclude_library_redundant: bool = True
+    use_pool_orthogonal: bool = True
+    max_depth: int = Field(default=4, ge=2, le=6)
+    max_nodes: int = Field(default=20, ge=6, le=40)
+    max_turnover: float = Field(default=40.0, ge=5.0, le=250.0, allow_inf_nan=False)
+    parsimony: float = Field(default=0.008, ge=0.0, le=0.1, allow_inf_nan=False)
+    population_size: int = Field(default=160, ge=20, le=600)
+    generations: int = Field(default=15, ge=1, le=50)
+    seed: int = Field(default=42, ge=0, le=2_147_483_647)
+    top_k: int = Field(default=20, ge=1, le=50)
+    custom_seeds: List[str] = Field(default_factory=list, max_length=20)
+
+    @field_validator('start', 'end')
+    @classmethod
+    def _iso_date(cls, value: str) -> str:
+        try:
+            return datetime.date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
+
+    @field_validator('val_start', 'oos_start')
+    @classmethod
+    def _opt_iso_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
+
+    @field_validator('windows')
+    @classmethod
+    def _valid_windows(cls, value: List[int]) -> List[int]:
+        cleaned = sorted({int(w) for w in value})
+        if not cleaned or any(w < 2 or w > 252 for w in cleaned):
+            raise ValueError('windows must contain integers between 2 and 252')
+        return cleaned
+
+    @model_validator(mode='after')
+    def _validate_mine(self):
+        if self.start > self.end:
+            raise ValueError(f'start {self.start} is after end {self.end}')
+        if self.mode == 'ts' and self.preprocess in ('rank', 'zscore'):
+            raise ValueError(
+                f"Cross-sectional preprocess {self.preprocess!r} cannot be used in time-series ('ts') mode"
+            )
+        if self.split_mode == 'holdout':
+            if bool(self.val_start) != bool(self.oos_start):
+                raise ValueError('val_start and oos_start must both be provided for custom date splits')
+            if self.val_start and self.oos_start:
+                if not (self.start < self.val_start < self.oos_start < self.end):
+                    raise ValueError('Custom split dates must satisfy start < val_start < oos_start < end')
+            elif self.train_ratio + self.val_ratio > 0.90:
+                raise ValueError('train_ratio + val_ratio must be <= 0.90 to leave at least 10% for OOS')
+        return self
+
+
+class ExprEvalRequest(BaseModel):
+    """Request payload for ``POST /api/mining/eval-expr``."""
+
+    expr: str = Field(min_length=1, max_length=1000)
+    symbols: List[str] = Field(min_length=1)
+    start: str
+    end: str
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
+    mode: Literal['cs', 'ts'] = 'cs'
+    split_mode: Literal['holdout', 'walk_forward'] = 'holdout'
+    train_ratio: float = Field(default=0.60, ge=0.20, le=0.80, allow_inf_nan=False)
+    val_ratio: float = Field(default=0.20, ge=0.10, le=0.50, allow_inf_nan=False)
+    val_start: Optional[str] = None
+    oos_start: Optional[str] = None
+    horizon: int = Field(default=5, ge=1, le=60)
+    rebalance_days: int = Field(default=5, ge=1, le=60)
+    preprocess: Literal[
+        'auto', 'rank', 'zscore', 'forecast', 'ts_zscore', 'ts_rank', 'sign', 'raw',
+    ] = 'auto'
+    cost_bps: float = Field(default=2.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    vol_window: int = Field(default=20, ge=5, le=120)
+    ts_threshold: float = Field(default=0.0, ge=0.0, le=2.0, allow_inf_nan=False)
+    direction: Optional[Literal[1, -1]] = None
+    preview_symbol: Optional[str] = None
+
+    @field_validator('start', 'end')
+    @classmethod
+    def _iso_date(cls, value: str) -> str:
+        try:
+            return datetime.date.fromisoformat(value.strip()).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
+
+    @field_validator('val_start', 'oos_start')
+    @classmethod
+    def _opt_iso_date(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        text = value.strip()
+        if not text:
+            return None
+        try:
+            return datetime.date.fromisoformat(text).isoformat()
+        except ValueError:
+            raise ValueError(f'expected a date as YYYY-MM-DD, got {value!r}') from None
+
+    @model_validator(mode='after')
+    def _window_in_order(self):
+        if self.start > self.end:
+            raise ValueError(f'start {self.start} is after end {self.end}')
+        if self.mode == 'ts' and self.preprocess in ('rank', 'zscore'):
+            raise ValueError(
+                f"Cross-sectional preprocess {self.preprocess!r} cannot be used in time-series ('ts') mode"
+            )
+        return self
+
+
+class MiningExportRequest(BaseModel):
+    """Request payload for ``POST /api/mining/export`` & ``/export/preview``."""
+
+    key: str = Field(min_length=2, max_length=48)
+    expr: str = Field(min_length=1, max_length=1000)
+    label: str = Field(default='', max_length=80)
+    category: Literal['momentum', 'carry', 'volatility', 'flow', 'mean_reversion', 'custom'] = 'custom'
+    mode: Literal['cs', 'ts', 'both'] = 'both'
+    direction: Literal[1, -1] = 1
+    parameterize_windows: bool = True
+    overwrite_custom: bool = False
+    description: str = Field(default='', max_length=400)
+
+
 # Alert previews replay the engine up to the latest bar but are not a run:
 # nothing is written to history, and the form does not ask for cash, slippage,
 # or a window. The window still has to be a pair of real dates in order so a

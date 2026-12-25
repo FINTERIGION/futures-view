@@ -8,11 +8,14 @@ interface LifecycleState {
   overlaidBacktestRunId: string | null
   pendingFactorRunId: string | null
   claimedFactorRunId: string | null
+  pendingMineRunId: string | null
+  claimedMineRunId: string | null
 }
 
 export function JobsProvider({ children }: { children: ReactNode }) {
   const backtest = useJob()
   const factor = useJob()
+  const mine = useJob()
   const data = useJob()
   const alert = useJob()
   const dispatch = useJob()
@@ -22,6 +25,8 @@ export function JobsProvider({ children }: { children: ReactNode }) {
     overlaidBacktestRunId: null,
     pendingFactorRunId: null,
     claimedFactorRunId: null,
+    pendingMineRunId: null,
+    claimedMineRunId: null,
   })
 
   const lifecycle = useMemo<JobLifecycleTracker>(
@@ -54,16 +59,26 @@ export function JobsProvider({ children }: { children: ReactNode }) {
         lifecycleRef.current.claimedFactorRunId = resolved
         return resolved
       },
+      trackMineRun: (runId: string) => {
+        lifecycleRef.current.pendingMineRunId = runId
+        lifecycleRef.current.claimedMineRunId = null
+      },
+      claimMineRun: (fallbackRunId: string | null) => {
+        const resolved = lifecycleRef.current.pendingMineRunId ?? fallbackRunId
+        if (!resolved || lifecycleRef.current.claimedMineRunId === resolved) return null
+        lifecycleRef.current.claimedMineRunId = resolved
+        return resolved
+      },
     }),
     [],
   )
 
   const value = useMemo(
     () => ({
-      slots: { backtest, factor, data, alert, dispatch },
+      slots: { backtest, factor, mine, data, alert, dispatch },
       lifecycle,
     }),
-    [backtest, factor, data, alert, dispatch, lifecycle],
+    [backtest, factor, mine, data, alert, dispatch, lifecycle],
   )
   return <JobsContext.Provider value={value}>{children}</JobsContext.Provider>
 }

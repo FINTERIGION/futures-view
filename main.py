@@ -604,6 +604,113 @@ def cmd_factor(args) -> dict:
     return outcome
 
 
+def _print_mine_summary(report: dict, json_path: str | None = None) -> None:
+    s = report['summary']
+    sp = report['splits']
+    print('\n' + '=' * 84)
+    print(
+        f'  CTA Factor Mining ({report["method"].upper()} · {report["mode"].upper()})  '
+        f'horizon={report["horizon"]}d  embargo={sp["embargo"]}d  cost={report["cost_bps"]}bps'
+    )
+    print(
+        f'  Train {sp["train_start"]}..{sp["train_end"]} ({sp["train_bars"]}b) | '
+        f'Val {sp["val_start"]}..{sp["val_end"]} ({sp["val_bars"]}b) | '
+        f'OOS {sp["oos_start"]}..{sp["oos_end"]} ({sp["oos_bars"]}b)'
+    )
+    print('=' * 84)
+    def _sf(v, d=3):
+        return f'{v:.{d}f}' if isinstance(v, (int, float)) else '--'
+
+    print(
+        f'  Passed OOS: {s["passed_count"]}/{s["candidates_count"]}  '
+        f'(FDR<0.05: {s["fdr_passed_count"]})  '
+        f'Best OOS ICIR: {_sf(s["best_oos_icir"], 3)}  '
+        f'Pool OOS Sharpe: {_sf(s["pool_oos_sharpe"], 2)}  '
+        f'Unique: {s["evaluated_unique"]}  Cache: {s["cache_hit_rate"]}%  ({s["elapsed_sec"]}s)'
+    )
+    print('-' * 84)
+    print(f'  {"#":>2} {"St":<9} {"TrICIR":>7} {"VaICIR":>7} {"OOSICIR":>8} {"OOSSR":>7} {"TO":>6} {"LibR":>5}  Expression')
+    for c in report['candidates']:
+        def _f(v, d=2):
+            return f'{v:.{d}f}' if isinstance(v, (int, float)) else '  --'
+        print(
+            f'  {c["rank"]:>2} {c["status"]:<9} '
+            f'{_f(c["train"].get("rank_icir"), 3):>7} '
+            f'{_f(c["val"].get("rank_icir"), 3):>7} '
+            f'{_f(c["oos"].get("rank_icir"), 3):>8} '
+            f'{_f(c["oos"].get("net_sharpe"), 2):>7} '
+            f'{_f(c["oos"].get("ann_turnover"), 1):>6} '
+            f'{_f(c.get("max_lib_corr"), 2):>5}  '
+            f'{c["expr"]}'
+        )
+    if json_path:
+        print(f'\n  Saved JSON report -> {json_path}')
+    print('=' * 84 + '\n')
+
+
+def cmd_mine(args) -> dict:
+    import json
+
+    from core.factor_mine import MineConfig, run_factor_mining
+    from core.market import build_market_data
+    from datafeed.data_manager import DataManager
+    from web.serialize import jsonable
+
+    symbols = require_products(args.symbols)
+    try:
+        start_d = datetime.date.fromisoformat(str(args.start).strip())
+        end_d = datetime.date.fromisoformat(str(args.end).strip())
+    except ValueError as e:
+        raise ValueError(f'Invalid --start/--end date (expected YYYY-MM-DD): {e}') from e
+    if start_d > end_d:
+        raise ValueError(f'--start {start_d.isoformat()} is after --end {end_d.isoformat()}')
+
+    logger.info('[1/2] Loading market data (%d products, roll=%s) ...', len(symbols), args.roll_mode)
+    dm = DataManager(symbols=symbols, update=args.update_data)
+    universe = dm.get_universe_bundle(
+        start_date=args.start, end_date=args.end, roll_mode=args.roll_mode,
+    )
+    market = build_market_data(universe)
+
+    cfg = MineConfig(
+        mode=args.mode,
+        method=args.method,
+        split_mode=args.split_mode,
+        train_ratio=args.train_ratio,
+        val_ratio=args.val_ratio,
+        feature_groups=tuple(args.feature_groups),
+        op_groups=tuple(args.op_groups),
+        windows=tuple(args.windows),
+        horizon=args.horizon,
+        rebalance_days=args.rebalance,
+        preprocess=args.preprocess,
+        cost_bps=args.cost_bps,
+        ts_threshold=args.ts_threshold if args.mode == 'ts' else 0.0,
+        objective=args.objective,
+        max_corr=args.max_corr,
+        exclude_library_redundant=not args.allow_redundant,
+        use_pool_orthogonal=not args.no_orthogonal,
+        max_depth=args.max_depth,
+        population_size=args.population,
+        generations=args.generations,
+        seed=args.seed,
+        top_k=args.top_k,
+    )
+    logger.info('[2/2] Running %s %s factor mining ...', args.method.upper(), args.mode.upper())
+    outcome = run_factor_mining(market, cfg)
+
+    json_path = None
+    if args.save_json:
+        os.makedirs(args.results_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+        json_path = os.path.join(args.results_dir, f'mine_{args.method}_{args.mode}_{ts}.json')
+        with open(json_path, 'w', encoding='utf-8') as f:
+            json.dump(jsonable(outcome['report']), f, indent=2)
+
+    _print_mine_summary(outcome['report'], json_path=json_path)
+    return outcome
+
+
 # ---------------------------------------------------------------------
 # argparse wiring
 # ---------------------------------------------------------------------
@@ -811,6 +918,45 @@ def _parse_args(argv=None) -> argparse.Namespace:
     p.add_argument('--save-json', action='store_true', help='Save full JSON report to --results-dir')
     p.add_argument('--results-dir', default=DEFAULT_RESULTS_DIR)
     p.set_defaults(func=cmd_factor)
+
+    p = sub.add_parser('mine', help='Mine formulaic CTA factors (Template Grid, Strongly-Typed GP, or Hybrid).')
+    p.add_argument('--symbols', nargs='+', default=list(DEFAULT_SYMBOLS),
+                    help=f'Products to mine over (default: {" ".join(DEFAULT_SYMBOLS)})')
+    p.add_argument('--start', default=DEFAULT_START, help="Start date 'YYYY-MM-DD'")
+    p.add_argument('--end', default=DEFAULT_END, help="End date 'YYYY-MM-DD'")
+    p.add_argument('--roll-mode', choices=('calendar', 'oi'), default='calendar')
+    p.add_argument('--mode', choices=('cs', 'ts'), default='cs')
+    p.add_argument('--method', choices=('template', 'gp', 'hybrid'), default='hybrid')
+    p.add_argument('--split-mode', choices=('holdout', 'walk_forward'), default='holdout')
+    p.add_argument('--train-ratio', type=_bounded_float('train-ratio', 0.2, 0.8), default=0.60)
+    p.add_argument('--val-ratio', type=_bounded_float('val-ratio', 0.1, 0.5), default=0.20)
+    p.add_argument('--feature-groups', nargs='+', choices=('ohlc', 'flow', 'term_structure'),
+                    default=['ohlc', 'flow', 'term_structure'])
+    p.add_argument('--op-groups', nargs='+',
+                    choices=('trend', 'extremes', 'volatility_corr', 'cross_section', 'math'),
+                    default=['trend', 'extremes', 'volatility_corr', 'cross_section', 'math'])
+    p.add_argument('--windows', nargs='+', type=int, default=[5, 10, 20, 40, 60, 120])
+    p.add_argument('--horizon', type=_bounded_int('horizon', 1, 60), default=5)
+    p.add_argument('--rebalance', type=_bounded_int('rebalance', 1, 60), default=5)
+    p.add_argument('--preprocess', choices=('auto', 'rank', 'zscore', 'forecast', 'ts_zscore', 'ts_rank', 'sign', 'raw'),
+                    default='auto')
+    p.add_argument('--cost-bps', type=_bounded_float('cost-bps', 0.0, 100.0), default=2.0)
+    p.add_argument('--ts-threshold', type=_ts_threshold_value, default=0.0)
+    p.add_argument('--objective', choices=('icir', 'sharpe', 'ic', 'composite'), default='icir')
+    p.add_argument('--max-corr', type=_bounded_float('max-corr', 0.2, 0.98), default=0.70)
+    p.add_argument('--allow-redundant', action='store_true',
+                    help='Allow candidates correlated with existing factors/ library')
+    p.add_argument('--no-orthogonal', action='store_true',
+                    help='Disable pool-level orthogonal correlation penalty during GP')
+    p.add_argument('--max-depth', type=_bounded_int('max-depth', 2, 6), default=4)
+    p.add_argument('--population', type=_bounded_int('population', 20, 600), default=160)
+    p.add_argument('--generations', type=_bounded_int('generations', 1, 50), default=15)
+    p.add_argument('--seed', type=int, default=42)
+    p.add_argument('--top-k', type=_bounded_int('top-k', 1, 50), default=20)
+    p.add_argument('--update-data', action='store_true')
+    p.add_argument('--save-json', action='store_true')
+    p.add_argument('--results-dir', default=DEFAULT_RESULTS_DIR)
+    p.set_defaults(func=cmd_mine)
 
     return parser.parse_args(argv)
 
