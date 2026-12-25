@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from urllib.parse import urlsplit
 
 ROOT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -16,6 +17,20 @@ DEFAULT_HOST = '127.0.0.1'
 DEFAULT_PORT = 8888
 PANEL_PORT_ENV = 'FT_WEB_PORT'
 
+_PORT_LOCK = threading.Lock()
+_OBSERVED_PANEL_PORTS: set[int] = set()
+
+
+def record_panel_port(port: object) -> None:
+    """Record a listening port observed from ASGI ``scope['server']``.
+
+    Covers direct ``uvicorn web.app:app --port <P>`` launches where
+    ``FT_WEB_PORT`` was not set by ``main.py web``.
+    """
+    if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
+        with _PORT_LOCK:
+            _OBSERVED_PANEL_PORTS.add(port)
+
 
 def panel_port() -> int:
     """Port this panel is listening on (set by ``main.py web``, else ``DEFAULT_PORT``)."""
@@ -25,6 +40,25 @@ def panel_port() -> int:
         if 1 <= port <= 65535:
             return port
     return DEFAULT_PORT
+
+
+def panel_ports() -> frozenset[int]:
+    """Configured and runtime-observed local panel listening port(s)."""
+    with _PORT_LOCK:
+        observed = set(_OBSERVED_PANEL_PORTS)
+    observed.add(panel_port())
+    return frozenset(observed)
+
+
+def display_path(path: str) -> str:
+    """Sanitize a module file path for API responses (relative to repo root)."""
+    if not path:
+        return ''
+    real = os.path.realpath(path)
+    root = os.path.realpath(ROOT_DIR)
+    if is_within(real, root):
+        return os.path.relpath(real, root).replace(os.sep, '/')
+    return os.path.basename(real)
 
 # Host header allowlist, enforced by HostHeaderMiddleware in `web.app`.
 #

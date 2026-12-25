@@ -23,8 +23,9 @@ from web import store
 from web.auth import COOKIE_NAME, is_authenticated, is_public_path
 from web.config import (
     DEV_ORIGINS, DISABLE_SCHEDULER_ENV, STATIC_DIR, UNSAFE_METHODS, allowed_hosts,
-    allowed_origins, host_allowed, is_within, write_origin_allowed,
+    allowed_origins, host_allowed, is_within, record_panel_port, write_origin_allowed,
 )
+from web.jobs import manager as job_manager
 from web.routers import alerts, auth, backtest, data, factors, indicators, jobs, mining, products, runs, strategies
 from web.scheduler import scheduler as alert_scheduler
 
@@ -37,6 +38,7 @@ logging.getLogger('httpcore').setLevel(logging.WARNING)
 
 @contextlib.asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    job_manager.start()
     disabled = os.environ.get(DISABLE_SCHEDULER_ENV, '').strip().lower() in ('1', 'true', 'yes')
     if not disabled:
         alert_scheduler.start()
@@ -44,6 +46,9 @@ async def _lifespan(_app: FastAPI):
         yield
     finally:
         alert_scheduler.stop()
+        # Drain background workers before closing SQLite so a finishing job
+        # cannot lazily reopen the database connection after shutdown.
+        job_manager.shutdown(wait=True)
         store.close()
 
 
@@ -67,6 +72,9 @@ class HostHeaderMiddleware:
         if scope['type'] not in ('http', 'websocket'):
             await self.app(scope, receive, send)
             return
+        server = scope.get('server')
+        if isinstance(server, (tuple, list)) and len(server) >= 2:
+            record_panel_port(server[1])
         if host_allowed(Headers(scope=scope).get('host', ''), self.allowed):
             await self.app(scope, receive, send)
             return

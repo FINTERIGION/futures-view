@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date as Date
 from enum import Enum
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 
 class Reason(Enum):
@@ -39,3 +39,4 @@ class Fill:
     commission: float
     reason: Reason = Reason.SIGNAL
     realized_pnl: float = 0.0            # pnl on the portion of size that reduced a position
+    close_commission: Optional[float] = None  # exact commission on the closing portion (None -> pro-rata)

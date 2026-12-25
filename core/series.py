@@ -72,6 +72,7 @@ def adjusted_ohlc(panel, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
     rows = np.full((n, 5), np.nan, dtype='float64')
     logret = np.zeros(n, dtype='float64')
 
+    prev_valid_bar = -1
     for i in range(n):
         code = panel.contract_by_bar[i]
         series = panel.contracts.get(code) if code else None
@@ -85,10 +86,16 @@ def adjusted_ohlc(panel, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
         if not (math.isfinite(close_px) and close_px > 0):
             continue
         rows[i] = row[:5]
-        if pos > 0:
-            prev_close = float(series.ohlcv[pos - 1, 3])
-            if math.isfinite(prev_close) and prev_close > 0:
-                logret[i] = math.log(close_px / prev_close)
+        # Only take the within-contract return from ``prev_valid_bar`` so a sparse
+        # contract that printed weeks ago never double-counts returns already
+        # accumulated by the prior active contract across the gap.
+        if prev_valid_bar >= 0:
+            prev_row = series.row_at(prev_valid_bar)
+            if prev_row is not None:
+                prev_close = float(prev_row[3])
+                if math.isfinite(prev_close) and prev_close > 0:
+                    logret[i] = math.log(close_px / prev_close)
+        prev_valid_bar = i
 
     valid = ~np.isnan(rows[:, 3])
     out: Dict[str, np.ndarray] = {
@@ -249,7 +256,14 @@ def basis_daily_returns(
         ):
             prev_near_px = float(near_cs.ohlcv[near_pos - 1, 3])
             prev_far_px = float(far_cs.ohlcv[best_pos - 1, 3])
-        elif last_valid_bar >= 0:
+        elif (
+            last_valid_bar >= 0
+            and 1 < (i - last_valid_bar) <= 3
+            and near_pos > 0
+            and int(near_cs.live_bars[near_pos - 1]) == last_valid_bar
+        ):
+            # Brief product-dark pause (near itself had no prints in between);
+            # never turn a multi-week deferred-leg gap into a single-day spike.
             rn = near_cs.row_at(last_valid_bar)
             rf = far_cs.row_at(last_valid_bar)
             if rn is not None and rf is not None:
@@ -263,7 +277,5 @@ def basis_daily_returns(
             and prev_far_px > 0.0
         ):
             out[i] = math.log(near_px / prev_near_px) - math.log(best_px / prev_far_px)
-            last_valid_bar = i
-        elif last_valid_bar < 0:
-            last_valid_bar = i
+        last_valid_bar = i
     return out

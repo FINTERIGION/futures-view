@@ -1,6 +1,19 @@
 import type { EChartsOption } from 'echarts'
 import { CANDLE, CANDLE_DARK, CATEGORICAL_DARK, CATEGORICAL_LIGHT, CHART_SURFACE, INK } from '../theme/palette'
 
+const HTML_ESCAPES: Record<string, string> = {
+  '&': '&amp;',
+  '<': '&lt;',
+  '>': '&gt;',
+  '"': '&quot;',
+  "'": '&#39;',
+}
+
+/** Escape arbitrary text before interpolating into ECharts HTML tooltip strings. */
+export function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPES[ch])
+}
+
 export function chartTokens(dark: boolean) {
   const ink = dark ? INK.dark : INK.light
   return {

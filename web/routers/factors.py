@@ -9,12 +9,13 @@ from fastapi import APIRouter, HTTPException
 
 from core.factor_eval import run_factor_evaluation
 from core.params import check_constraints, resolve_space, spec_to_json, validated_overrides
-from core.registry import reload_package
+from core.registry import REGISTRY_LOCK, reload_package
 from datafeed.products import PRODUCTS, normalize_symbol, require_products
 from factors import Factor, discover_factors, load_registered_factor
 from factors.base import describe_errors
 
 from web import store
+from web.config import display_path
 from web.jobs import manager as job_manager
 from web.marketcache import cache as market_cache
 from web.schemas import FactorEvaluateRequest
@@ -70,7 +71,7 @@ def _describe(key: str, cls: type) -> dict:
         'direction': _safe('direction', lambda: int(getattr(cls, 'direction', 1)), 1),
         'class_name': cls.__name__,
         'module': cls.__module__,
-        'file': _safe('file', lambda: inspect.getfile(cls), ''),
+        'file': _safe('file', lambda: display_path(inspect.getfile(cls)), ''),
         'docstring': inspect.getdoc(cls) or '',
         'params': _safe('params', lambda: dict(getattr(cls, 'params', {}) or {}), {}),
         'space': space,
@@ -135,10 +136,10 @@ def reload_factors():
                 detail='A job is running; reloading factor modules mid-run could '
                        'swap the class object out from under it.',
             )
-        reload_package('factors', Factor, on_error=record)
-
-    discovery_errors: dict = {}
-    found = discover_factors(errors=discovery_errors)
+        with REGISTRY_LOCK:
+            reload_package('factors', Factor, on_error=record)
+            discovery_errors: dict = {}
+            found = discover_factors(errors=discovery_errors)
     for mod_name, message in discovery_errors.items():
         failed.setdefault(mod_name, message)
     return jsonable({'reloaded': True, 'factors': sorted(found), 'failed': failed})

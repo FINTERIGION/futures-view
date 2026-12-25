@@ -466,54 +466,15 @@ class Engine:
         pos = self.broker.positions.get((sym, contract))
         return float(pos.avg_entry) if pos is not None else None
 
-    def _fill_signal(self, sym: str, i: int, date: Date, size: int) -> bool:
-        """Fill ``size`` at this bar's open; False if there was no price to fill on.
-
-        Orders land on the leg the product is **already** positioned in, and
-        only on the calendar contract when it is flat. By the time this runs
-        ``_maybe_roll`` has already moved the position onto the calendar
-        contract unless the leg it holds is dark today -- and in that case
-        there is no price to fill against, so the order defers exactly as it
-        would on any other dark bar. Routing to the calendar contract
-        regardless is what used to open a second leg alongside the one waiting
-        to roll, splitting the product.
-        """
-        if not size:
-            return True
-        contract = self._current_contract(sym) or self.market.products[sym].active_contract(i)
-        row = self._row_for(sym, contract, i)
-        if row is None:
-            return False  # calendar contract has no print today; nothing to fill against
-        lock = self._is_order_limit_blocked(sym, contract, i, size)
-        if lock:
-            self._record_limit_block(sym, contract, size, i, date, 'signal', lock)
-            return False
-        if self.min_volume > 0.0 and self._order_priority(sym, size) > 0:
-            vol = float(row[6])
-            if not math.isfinite(vol) or vol < self.min_volume:
-                self.liquidity_skips.append({
-                    'date': date,
-                    'bar_index': i,
-                    'symbol': sym,
-                    'contract': contract,
-                    'size': int(size),
-                    'volume': vol if math.isfinite(vol) else 0.0,
-                    'min_volume': self.min_volume,
-                })
-                if self.broker.net_position(sym) == 0:
-                    self._clear_unbound_price_specs(sym)
-                return True
-        price = self._slipped(float(row[0]), size, sym)
-        if not self.broker.can_afford(sym, contract, size, price, bar_index=i):
-            self._reject(sym, contract, size, price, i, date)
-            if self.broker.net_position(sym) == 0:
-                self._clear_unbound_price_specs(sym)
-            return True
+    def _execute_signal_fill(
+        self, sym: str, contract: str, i: int, date: Date, size: int, price: float,
+    ) -> None:
+        """Apply a validated signal fill to broker, ledger, trade anchor, and signal_log."""
         prev_net = self.broker.net_position(sym)
         prev_anchor = self.trade_anchor.get(sym)
         f = self.broker.fill(sym, contract, size, price, i, date, reason=Reason.SIGNAL)
         if f is None:
-            return True
+            return
         self.ledger.process_fill(f)
         new_net = self.broker.net_position(sym)
         if new_net == 0:
@@ -535,6 +496,89 @@ class Engine:
             'direction': 'buy' if size > 0 else 'sell',
             'size': size, 'comm': f.commission, 'symbol': sym,
         })
+
+    def _fill_signal(self, sym: str, i: int, date: Date, size: int) -> bool:
+        """Fill ``size`` at this bar's open; False if there was no price to fill on.
+
+        Orders land on the leg the product is **already** positioned in, and
+        only on the calendar contract when it is flat. By the time this runs
+        ``_maybe_roll`` has already moved the position onto the calendar
+        contract unless the leg it holds is dark today or limit-locked. If a
+        roll is still pending (``held_contract != active``), risk-increasing
+        adds defer rather than expanding exposure on the expiring contract,
+        while reversals close the old contract first and route the new opening
+        leg onto the active contract.
+
+        Reversals never trap an existing position behind ``min_volume`` or
+        ``can_afford``: if the opening leg is skipped or unaffordable, the
+        closing half still executes to flatten the position and only the
+        opening half is skipped/rejected.
+        """
+        if not size:
+            return True
+        held_contract = self._current_contract(sym)
+        active = self.market.products[sym].active_contract(i)
+        held = self.broker.net_position(sym)
+        is_reversal = held != 0 and (held > 0) != (size > 0) and abs(size) > abs(held)
+
+        # Pending delayed roll (old leg could not roll due to dark bar or limit lock):
+        # never add exposure onto the expiring contract; split reversals across old/new legs.
+        if held_contract is not None and active and held_contract != active:
+            if held != 0 and (held > 0) == (size > 0):
+                return False
+            if is_reversal:
+                close_part = -held
+                open_part = held + size
+                if not self._fill_signal(sym, i, date, close_part):
+                    return False
+                if not self._fill_signal(sym, i, date, open_part):
+                    self.deferred[sym] = self.deferred.get(sym, 0) + open_part
+                return True
+
+        contract = held_contract or active
+        row = self._row_for(sym, contract, i)
+        if row is None:
+            return False  # calendar contract has no print today; nothing to fill against
+        lock = self._is_order_limit_blocked(sym, contract, i, size)
+        if lock:
+            self._record_limit_block(sym, contract, size, i, date, 'signal', lock)
+            return False
+        if self.min_volume > 0.0 and self._order_priority(sym, size) > 0:
+            vol = float(row[6])
+            if not math.isfinite(vol) or vol < self.min_volume:
+                if is_reversal:
+                    close_part = -held
+                    open_part = held + size
+                    close_price = self._slipped(float(row[0]), close_part, sym)
+                    self._execute_signal_fill(sym, contract, i, date, close_part, close_price)
+                    skipped_size = int(open_part)
+                else:
+                    skipped_size = int(size)
+                self.liquidity_skips.append({
+                    'date': date,
+                    'bar_index': i,
+                    'symbol': sym,
+                    'contract': contract,
+                    'size': skipped_size,
+                    'volume': vol if math.isfinite(vol) else 0.0,
+                    'min_volume': self.min_volume,
+                })
+                if self.broker.net_position(sym) == 0:
+                    self._clear_unbound_price_specs(sym)
+                return True
+        price = self._slipped(float(row[0]), size, sym)
+        if not self.broker.can_afford(sym, contract, size, price, bar_index=i):
+            if is_reversal:
+                close_part = -held
+                open_part = held + size
+                self._execute_signal_fill(sym, contract, i, date, close_part, price)
+                self._reject(sym, contract, open_part, price, i, date)
+            else:
+                self._reject(sym, contract, size, price, i, date)
+            if self.broker.net_position(sym) == 0:
+                self._clear_unbound_price_specs(sym)
+            return True
+        self._execute_signal_fill(sym, contract, i, date, size, price)
         return True
 
     def _reject(self, sym: str, contract: str, size: int, price: float,

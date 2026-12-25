@@ -76,16 +76,21 @@ def start_update(body: DataUpdateRequest):
                 job.progress = i / n
                 try:
                     with acquire_symbol(sym, cancel_event=cancel_event):
-                        update = DataUpdate(normalize_symbol(sym))
-                        update.update(force=body.force, rebuild_only=body.rebuild_only)
-                        if update.stale_keys:
-                            stale.append(sym)
+                        try:
+                            update = DataUpdate(normalize_symbol(sym))
+                            update.update(force=body.force, rebuild_only=body.rebuild_only)
+                            if update.stale_keys:
+                                stale.append(sym)
+                        finally:
+                            # Invalidate per symbol right after its files land (or on
+                            # partial-write error) so concurrent requests do not see
+                            # stale caches during long multi-symbol batches.
+                            market_cache.invalidate()
+                            bars_cache.invalidate()
                 except Exception as exc:
                     logger.error('Data update failed for %s: %s', sym, exc)
                     raise
         finally:
-            market_cache.invalidate()
-            bars_cache.invalidate()
             with _inflight_lock:
                 _inflight.difference_update(symbols)
                 _inflight_lock.notify_all()

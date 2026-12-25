@@ -5,6 +5,7 @@ Usage (from the repo root):
   python main.py data SA CF RB                     # download / rebuild exchange history
   python main.py backtest --strategy double_ma     # run a backtest, write charts + trade log
   python main.py factor --factors term_structure_carry  # evaluate single or composite factors
+  python main.py mine --mode cs --method hybrid         # mine formulaic CTA factors
   python main.py web                               # serve the browser panel
   python main.py alert                             # update data, check monitors, send alerts
 
@@ -265,7 +266,12 @@ def cmd_backtest(args) -> dict:
         price_dfs=price_dfs,
         signal_log=result['signal_log'],
         metrics=metrics,
-        config={'results_dir': args.results_dir, 'strategy_name': strategy_name, 'timestamp': run_ts},
+        config={
+            'results_dir': args.results_dir,
+            'strategy_name': strategy_name,
+            'timestamp': run_ts,
+            'initial_cash': args.cash,
+        },
         exec_price_dfs=exec_price_dfs,
         symbols=symbols,
     )

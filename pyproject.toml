@@ -25,6 +25,14 @@ web = [
     "httpx==0.28.1",
 ]
 
+[project.scripts]
+futuresview = "main:main"
+
+# Include top-level CLI/plotting modules alongside package trees so a
+# non-editable wheel install (`pip install .`) provides both the CLI and web UI.
+[tool.setuptools]
+py-modules = ["main", "plotting"]
+
 # `find` rather than an explicit `packages` list: the list form does not
 # recurse, so `web.routers` was absent from every built wheel and a non-editable
 # install failed at `import web.app`. The include patterns keep the repo's
@@ -33,12 +41,12 @@ web = [
 [tool.setuptools.packages.find]
 include = ["core*", "datafeed*", "strategies*", "indicators*", "factors*", "web*"]
 
-# The product registry is data, not code, so nothing sweeps it into the wheel on
-# its own. `datafeed.products` reads it at *import* time, so a wheel without it
-# does not degrade at first use -- `import datafeed.products` raises
-# FileNotFoundError and every entry point in the project is dead.
+# The product registry and built web assets are data, not code, so nothing
+# sweeps them into the wheel on its own. `datafeed.products` reads products.json
+# at import time, and `web.app` serves `web/static` when present.
 [tool.setuptools.package-data]
 datafeed = ["products.json"]
+web = ["static/**/*"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

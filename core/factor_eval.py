@@ -559,18 +559,66 @@ def synthesize_factors(
     with np.errstate(divide='ignore', invalid='ignore'):
         raw_comp = np.where(den > 1e-12, num / den, np.nan)
 
-    # Re-apply final light causal normalization only for CS rank so composite stays comparable
-    sig_comp = (
-        preprocess_factor(raw_comp, mode=mode, method='rank' if preprocess in ('auto', 'rank') else 'raw')
-        if mode == 'cs'
-        else raw_comp
-    )
+    # Re-apply final light causal normalization:
+    # - CS rank: re-rank composite so cross-sectional scale stays uniform in [-1, 1].
+    # - TS forecast / ts_zscore: apply a causal Forecast Diversification Multiplier
+    #   (FDM, capped at [1.0, 2.5]) so combining K weakly-correlated factors does
+    #   not shrink composite forecast magnitude by ~1/sqrt(K), without adding extra warmup.
+    if mode == 'cs':
+        sig_comp = preprocess_factor(
+            raw_comp, mode=mode, method='rank' if preprocess in ('auto', 'rank') else 'raw',
+        )
+    elif preprocess in ('auto', 'forecast', 'ts_zscore'):
+        sig_comp = _rescale_ts_composite(raw_comp, preprocess=preprocess, ts_window=ts_window)
+    else:
+        sig_comp = raw_comp
     return {
         'raw_composite': raw_comp,
         'signal': sig_comp,
         'components': components,
         'dynamic_weights': w_mat if combine_method == 'icir_weighted' else None,
     }
+
+
+def _rescale_ts_composite(
+    raw_comp: np.ndarray,
+    *,
+    preprocess: str,
+    ts_window: int,
+    max_fdm: float = 2.5,
+) -> np.ndarray:
+    """Strictly causal diversification rescaling (Carver FDM) for multi-factor TS composites."""
+    finite = np.isfinite(raw_comp)
+    if not finite.any():
+        return raw_comp.copy()
+    is_z = preprocess == 'ts_zscore'
+    cap = 3.0 if is_z else 2.0
+    window = max(20, int(ts_window)) if is_z else max(60, int(ts_window) * 4)
+    min_obs = min(15, max(5, int(ts_window) // 4))
+
+    abs_arr = np.where(finite, np.abs(raw_comp), 0.0)
+    nz = finite & (abs_arr > 1e-12)
+    nz_csum = np.cumsum(nz.astype('int64'), axis=1)
+    metric_vals = np.where(nz, raw_comp * raw_comp if is_z else abs_arr, 0.0)
+    metric_csum = np.cumsum(metric_vals, axis=1)
+
+    win_nz = nz_csum.copy()
+    win_m = metric_csum.copy()
+    n_bars = raw_comp.shape[1]
+    if n_bars > window:
+        win_nz[:, window:] -= nz_csum[:, :-window]
+        win_m[:, window:] -= metric_csum[:, :-window]
+
+    ready = nz & (win_nz >= min_obs)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        denom = np.where(
+            ready,
+            np.sqrt(win_m / np.maximum(win_nz, 1)) if is_z else (win_m / np.maximum(win_nz, 1)),
+            1.0,
+        )
+        fdm = np.where(ready & (denom > 1e-12), np.clip(1.0 / denom, 1.0, float(max_fdm)), 1.0)
+        scaled = np.where(finite, np.clip(raw_comp * fdm, -cap, cap), np.nan)
+    return scaled
 
 
 # ---------------------------------------------------------------------

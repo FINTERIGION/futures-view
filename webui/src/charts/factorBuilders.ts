@@ -1,7 +1,7 @@
 import type { EChartsOption } from 'echarts'
 import type { FactorDecayRow, FactorQuantileRow } from '../api/types'
 import { computeDrawdownPct } from './builders'
-import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
+import { baseOption, categoryAxis, chartTokens, escapeHtml, sliderZoomStyle, valueAxis } from './theme'
 
 const fmtPct = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(2)}%` : '--')
 const fmtNum = (v: unknown, digits = 3) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '--')
@@ -32,14 +32,14 @@ function buildAxisTooltip(
     const val = formatValue(name, p.value)
     return (
       `<div style="margin:5px 0 0;line-height:1.2">${p.marker ?? ''}` +
-      `<span style="${nameCss};margin-left:2px">${name}</span>` +
-      `<span style="float:right;margin-left:18px;${valueCss}">${val}</span>` +
+      `<span style="${nameCss};margin-left:2px">${escapeHtml(name)}</span>` +
+      `<span style="float:right;margin-left:18px;${valueCss}">${escapeHtml(val)}</span>` +
       '<div style="clear:both"></div></div>'
     )
   })
   return (
     `<div style="font-size:12px;color:${ink.primary};font-weight:600;line-height:1.2;margin-bottom:2px">` +
-    `${items[0].axisValueLabel ?? ''}</div>${rows.join('')}`
+    `${escapeHtml(items[0].axisValueLabel ?? '')}</div>${rows.join('')}`
   )
 }
 
@@ -426,7 +426,7 @@ export function correlationHeatmapOption(
         const p = raw as { value?: [number, number, number] }
         if (!p.value) return ''
         const [x, y, v] = p.value
-        return `${keys[y]} × ${keys[x]}: <strong style="font-variant-numeric:tabular-nums">${v.toFixed(3)}</strong>`
+        return `${escapeHtml(keys[y] ?? '')} × ${escapeHtml(keys[x] ?? '')}: <strong style="font-variant-numeric:tabular-nums">${v.toFixed(3)}</strong>`
       },
     },
     xAxis: {

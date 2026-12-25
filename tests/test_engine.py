@@ -1484,6 +1484,90 @@ def test_limit_lock_delays_roll_and_skips_locked_liquidation_leg():
     assert res2['liquidation_count'] == 0
 
 
+def test_reversal_never_traps_existing_position_on_margin_shortfall_or_min_volume():
+    """A flip (+1 -> -2) that cannot be afforded or falls below min_volume must
+    still close the existing +1 position and only reject/skip the new -2 entry."""
+    # Case 1: margin shortfall on flip -> closes existing +1, rejects -2 opening leg.
+    rows = {
+        0: (15_000.0, 15_000.0, 15_000.0, 15_000.0, 15_000.0, 100.0, 500.0),
+        1: (15_000.0, 15_000.0, 15_000.0, 15_000.0, 15_000.0, 100.0, 500.0),
+    }
+    panel = build_panel('CF', 2, weighted={'session': [1.0, 1.0]},
+                        contracts={'CF509': rows}, contract_by_bar=['CF509', 'CF509'])
+    # 8,000 cash funds 1 lot (7,500 margin), NOT 2 lots (15,000 margin).
+    eng = Engine(build_market({'CF': panel}, 2), _NullStrategy(), initial_cash=8_000.0, slippage=0.0)
+    eng.pending['CF'] = 1
+    eng._open_phase(0, datetime.date(2024, 1, 1))
+    assert eng.broker.net_position('CF') == 1
+
+    # Flip +1 -> -2 (delta -3): -1 close MUST fill, -2 open MUST be rejected.
+    eng.pending['CF'] = -3
+    eng._open_phase(1, datetime.date(2024, 1, 2))
+    assert eng.broker.net_position('CF') == 0
+    assert len(eng.rejections) == 1
+    assert eng.rejections[0]['size'] == -2
+
+    # Case 2: min_volume filter on flip -> closes existing +1, skips -1 opening leg.
+    v_rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 10.0),  # illiquid (< 100)
+    }
+    v_panel = build_panel('SA', 2, weighted={'session': [1.0, 1.0]},
+                          contracts={'SA509': v_rows}, contract_by_bar=['SA509', 'SA509'])
+    eng_v = Engine(
+        build_market({'SA': v_panel}, 2), _NullStrategy(),
+        initial_cash=100_000.0, slippage=0.0, min_volume=100.0,
+    )
+    eng_v.pending['SA'] = 1
+    eng_v._open_phase(0, datetime.date(2024, 1, 1))
+    assert eng_v.broker.net_position('SA') == 1
+
+    eng_v.pending['SA'] = -2   # flip +1 -> -1 on illiquid bar
+    eng_v._open_phase(1, datetime.date(2024, 1, 2))
+    assert eng_v.broker.net_position('SA') == 0
+    assert len(eng_v.liquidity_skips) == 1
+    assert eng_v.liquidity_skips[0]['size'] == -1
+
+
+def test_delayed_roll_from_limit_lock_defers_adds_instead_of_expanding_old_contract():
+    """When roll_open on the new contract is limit-up locked, a same-bar add
+    signal must defer until the roll completes rather than adding lots onto the
+    expiring old contract."""
+    old_rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        2: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        3: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+    }
+    new_rows = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 100.0, 500.0),
+        2: (105.0, 105.0, 105.0, 105.0, 105.0, 100.0, 500.0),  # +5% one-tick limit-up lock
+        3: (106.0, 107.0, 105.0, 106.0, 106.0, 100.0, 500.0),  # unlocked
+    }
+    panel = build_panel(
+        'SA', 4, weighted={'session': [1.0] * 4},
+        contracts={'SA509': old_rows, 'SA601': new_rows},
+        contract_by_bar=['SA509', 'SA509', 'SA601', 'SA601'],
+    )
+    eng = Engine(
+        build_market({'SA': panel}, 4), _NullStrategy(),
+        initial_cash=100_000.0, slippage=0.0, limit_lock_pct=0.035,
+    )
+    eng.pending['SA'] = 1
+    eng._open_phase(0, datetime.date(2024, 1, 1))
+    eng._open_phase(1, datetime.date(2024, 1, 2))
+    eng.pending['SA'] = 1  # add on roll day while SA601 is limit-up locked
+    eng._open_phase(2, datetime.date(2024, 1, 3))
+    # Old leg must NOT grow from 1 to 2; add defers until roll completes on bar 3.
+    assert eng.broker.positions[('SA', 'SA509')].size == 1
+    assert eng.deferred.get('SA') == 1
+
+    eng._open_phase(3, datetime.date(2024, 1, 4))
+    assert list(eng.broker.positions) == [('SA', 'SA601')]
+    assert eng.broker.net_position('SA') == 2
+
+
 
 
 

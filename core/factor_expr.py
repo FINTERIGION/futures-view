@@ -582,14 +582,21 @@ class _Parser:
         r_num = float(right.value) if isinstance(right, (WindowNode, ScalarNode)) else None
         if l_num is not None and r_num is not None:
             if op_name == 'add':
-                return ScalarNode(l_num + r_num)
-            if op_name == 'sub':
-                return ScalarNode(l_num - r_num)
-            if op_name == 'mul':
-                return ScalarNode(l_num * r_num)
-            if abs(r_num) <= 1e-12:
-                raise ExprError('Division by zero in constant expression', pos=pos, kind='type')
-            return ScalarNode(l_num / r_num)
+                folded = l_num + r_num
+            elif op_name == 'sub':
+                folded = l_num - r_num
+            elif op_name == 'mul':
+                folded = l_num * r_num
+            else:
+                if abs(r_num) <= 1e-12:
+                    raise ExprError('Division by zero in constant expression', pos=pos, kind='type')
+                folded = l_num / r_num
+            if not math.isfinite(folded):
+                raise ExprError(
+                    'Constant expression overflowed to a non-finite value',
+                    pos=pos, kind='type',
+                )
+            return ScalarNode(folded)
         l_node = ScalarNode(l_num) if isinstance(left, WindowNode) else left
         r_node = ScalarNode(r_num) if isinstance(right, WindowNode) else right
         return OpNode(op_name, (l_node, r_node))
@@ -1054,7 +1061,10 @@ def generate_factor_code(
                 return f"int(self.p['{pname}'])"
             return str(n.value)
         if isinstance(n, ScalarNode):
-            return repr(float(n.value))
+            val = float(n.value)
+            if not math.isfinite(val):
+                raise ValueError(f'Non-finite scalar literal in factor expression: {val!r}')
+            return repr(val)
         assert isinstance(n, OpNode)
         op = n.op
         args_code = [_collect_and_emit(a, parent_op=op) for a in n.args]
@@ -1166,9 +1176,12 @@ def generate_factor_code(
         doc_lines.append(description.strip())
     doc_lines.append(f'Summary (ZH): {zh_note}')
     doc_lines.append(f'Summary (EN): {en_note}')
-    docstring = '\n'.join(doc_lines)
+    raw_doc = '\n'.join(doc_lines)
+    safe_doc = raw_doc.replace('\\', '\\\\').replace('"""', '\\"\\"\\"')
+    if safe_doc.endswith('"'):
+        safe_doc += ' '
 
-    lines: list[str] = [f'"""{docstring}\n"""', '', 'from __future__ import annotations', '']
+    lines: list[str] = [f'"""{safe_doc}\n"""', '', 'from __future__ import annotations', '']
     if needs_np:
         lines.append('import numpy as np')
         lines.append('')
@@ -1208,13 +1221,17 @@ def generate_factor_code(
     lines.append(f'        return {result_expr_code}')
     lines.append('')
 
+    filename = f'factors/{clean_key}.py'
+    code = '\n'.join(lines)
+    compile(code, filename, 'exec')
+
     return {
         'key': clean_key,
         'class_name': cls_name,
-        'filename': f'factors/{clean_key}.py',
+        'filename': filename,
         'expr': expr_str,
         'params': {p[0]: p[1] for p in win_params},
-        'code': '\n'.join(lines),
+        'code': code,
     }
 
 

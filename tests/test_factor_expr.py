@@ -203,3 +203,27 @@ def test_mining_metadata_complete():
     assert len(meta['feature_groups']) == 3
     assert len(meta['op_groups']) == 5
     assert 'ewmac' in meta['protected_keys']
+
+
+def test_constant_folding_overflow_and_docstring_breakout_are_neutralized():
+    # Overflowing constant fold must be rejected at parse time (never emit bare `inf`).
+    with pytest.raises(ExprError) as ei:
+        parse_expr('ts_returns(close, 5) + (1e200 * 1e200)', mode='ts')
+    assert ei.value.kind == 'type'
+
+    # Triple quotes and trailing backslashes in label/description must not break Python syntax.
+    gen = generate_factor_code(
+        key='gp_doc_escape',
+        expr='ts_returns(close, 10)',
+        label='Evil """\nimport os\n""" label\\',
+        description='desc """ break \\"',
+        category='momentum',
+        mode='ts',
+        direction=1,
+    )
+    mod = types.ModuleType('factors._gen_doc_escape')
+    mod.__package__ = 'factors'
+    exec(compile(gen['code'], gen['filename'], 'exec'), mod.__dict__)
+    cls = getattr(mod, gen['class_name'])
+    assert issubclass(cls, Factor)
+    assert '"""' in cls.label

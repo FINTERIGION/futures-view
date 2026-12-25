@@ -25,7 +25,7 @@ from core.factor_expr import (
 )
 from core.factor_mine import MineConfig, evaluate_single_expression, run_factor_mining
 from core.factor_ops import preprocess_factor
-from core.registry import reload_package
+from core.registry import REGISTRY_LOCK, reload_package
 from datafeed.products import require_products
 from factors import Factor, discover_factors
 from factors.base import FactorContext
@@ -382,12 +382,7 @@ def export_mined_factor(body: MiningExportRequest):
     except (ExprError, ValueError) as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
-    if os.path.exists(target) and not body.overwrite_custom:
-        raise HTTPException(
-            status_code=409,
-            detail=f'Custom factor module factors/{clean_key}.py already exists; enable overwrite to replace it.',
-        )
-
+    mod_fullname = f'factors.{clean_key}'
     failed: dict[str, str] = {}
 
     def record(mod_name: str, exc: Exception) -> None:
@@ -399,25 +394,59 @@ def export_mined_factor(body: MiningExportRequest):
                 status_code=409,
                 detail='A background job is running; wait for it to finish before exporting and reloading factors.',
             )
+        if os.path.exists(target) and not body.overwrite_custom:
+            raise HTTPException(
+                status_code=409,
+                detail=f'Custom factor module factors/{clean_key}.py already exists; enable overwrite to replace it.',
+            )
         factors_dir = os.path.dirname(target)
         os.makedirs(factors_dir, exist_ok=True)
-        fd, tmp_path = tempfile.mkstemp(dir=factors_dir, prefix=f'.{clean_key}.', suffix='.py.tmp')
-        try:
-            with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                f.write(gen['code'])
-            os.replace(tmp_path, target)
-        except Exception:
-            if os.path.exists(tmp_path):
-                try:
-                    os.remove(tmp_path)
-                except OSError:
-                    pass
-            raise
+        with REGISTRY_LOCK:
+            prior_bytes: bytes | None = None
+            if os.path.exists(target):
+                with open(target, 'rb') as existing_f:
+                    prior_bytes = existing_f.read()
+            fd, tmp_path = tempfile.mkstemp(dir=factors_dir, prefix=f'.{clean_key}.', suffix='.py.tmp')
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                    f.write(gen['code'])
+                os.replace(tmp_path, target)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    try:
+                        os.remove(tmp_path)
+                    except OSError:
+                        pass
+                raise
 
-        reload_package('factors', Factor, on_error=record)
+            reload_package('factors', Factor, on_error=record)
+            if mod_fullname in failed:
+                err_msg = failed[mod_fullname]
+                if prior_bytes is not None:
+                    fd_rb, rb_tmp = tempfile.mkstemp(dir=factors_dir, prefix=f'.{clean_key}.rb.', suffix='.py.tmp')
+                    try:
+                        with os.fdopen(fd_rb, 'wb') as f:
+                            f.write(prior_bytes)
+                        os.replace(rb_tmp, target)
+                    except Exception:
+                        if os.path.exists(rb_tmp):
+                            try:
+                                os.remove(rb_tmp)
+                            except OSError:
+                                pass
+                else:
+                    try:
+                        os.remove(target)
+                    except OSError:
+                        pass
+                reload_package('factors', Factor, on_error=lambda _m, _e: None)
+                raise HTTPException(
+                    status_code=422,
+                    detail=f'Exported factor module failed to load and was rolled back: {err_msg}',
+                )
 
-    discovery_errors: dict[str, str] = {}
-    found = discover_factors(errors=discovery_errors)
+            discovery_errors: dict[str, str] = {}
+            found = discover_factors(errors=discovery_errors)
     for mod_name, msg in discovery_errors.items():
         failed.setdefault(mod_name, msg)
 

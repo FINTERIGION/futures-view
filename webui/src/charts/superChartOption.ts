@@ -2,7 +2,7 @@ import type { EChartsOption } from 'echarts'
 import type { Bar, IndicatorInfo, IndicatorValues, RollPoint } from '../api/types'
 import { nearestCategory } from './align'
 import { lineDash, resolveBarColors, resolveColor } from './indicatorColor'
-import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
+import { baseOption, categoryAxis, chartTokens, escapeHtml, sliderZoomStyle, valueAxis } from './theme'
 
 export type PaneKey = 'volume' | `ind:${string}` | 'factor:active'
 
@@ -65,8 +65,7 @@ const dayBarStyle = (b: Bar, candle: { up: string; down: string }) => ({
   opacity: 0.48,
 })
 
-const ESCAPES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ESCAPES[c])
+const esc = escapeHtml
 
 function seriesLabel(indicatorLabel: string, outputLabel: string): string {
   const ind = indicatorLabel.trim()

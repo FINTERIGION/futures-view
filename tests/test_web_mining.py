@@ -226,3 +226,22 @@ def test_export_preview_write_guards_and_conflict(api_client: TestClient, tmp_pa
             'overwrite_custom': True,
         })
         assert ov.status_code == 200
+
+    # Failed module load after write must roll back the newly written file and return 422
+    calls = 0
+
+    def _fail_first_reload(_pkg, _base, on_error=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1 and on_error is not None:
+            on_error('factors.gp_broken_export', RuntimeError('boom'))
+
+    with patch('web.routers.mining.reload_package', side_effect=_fail_first_reload):
+        fail_res = api_client.post('/api/mining/export', json={
+            'key': 'gp_broken_export',
+            'expr': 'cs_rank(ts_zscore(carry, 20))',
+            'mode': 'cs',
+        })
+        assert fail_res.status_code == 422
+        assert calls == 2
+        assert not os.path.exists(tmp_path / 'factors' / 'gp_broken_export.py')

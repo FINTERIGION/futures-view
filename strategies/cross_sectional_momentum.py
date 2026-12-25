@@ -103,18 +103,37 @@ class CrossSectionalMomentumStrategy(Strategy):
         longs = set(ranked[:k])
         shorts = set(ranked[-k:]) if k else set()
         n_legs = len(longs) + len(shorts)
+        dark_margin = self._held_non_tradable_margin(ctx, set(tradable))
+        gross_margin_budget = max(0.0, ctx.equity * self.p['max_gross_margin'] - dark_margin)
 
         for sym in tradable:
             if sym in longs:
-                ctx.set_target(sym, self._lots(ctx, sym, n_legs))
+                ctx.set_target(sym, self._lots(ctx, sym, n_legs, gross_margin_budget))
             elif sym in shorts:
-                ctx.set_target(sym, -self._lots(ctx, sym, n_legs))
+                ctx.set_target(sym, -self._lots(ctx, sym, n_legs, gross_margin_budget))
             else:
                 ctx.close(sym)
 
         self._next_rebalance = ctx.i + self.p['rebalance_days']
 
-    def _lots(self, ctx, sym, n_legs):
+    def _held_non_tradable_margin(self, ctx, tradable_set: set[str]) -> float:
+        """Margin already occupied by open positions in currently dark symbols."""
+        used = 0.0
+        for sym in ctx.symbols:
+            if sym in tradable_set:
+                continue
+            pos = ctx.position(sym)
+            if pos == 0:
+                continue
+            px = ctx.last_mark(sym)
+            if px is None or not (np.isfinite(px) and px > 0):
+                px = ctx.bar(sym).close
+            if np.isfinite(px) and px > 0:
+                costs = product_costs(sym)
+                used += abs(pos) * px * costs['multiplier'] * costs['margin_rate']
+        return used
+
+    def _lots(self, ctx, sym, n_legs, gross_margin_budget=None):
         """Lots capped by ATR-based risk and by an equal share of gross margin."""
         if n_legs <= 0:
             return 0
@@ -129,7 +148,14 @@ class CrossSectionalMomentumStrategy(Strategy):
         costs = product_costs(sym)
         risk_lots = int((ctx.equity * self.p['risk_budget']) // (atr_value * costs['multiplier']))
 
-        price = ctx.bar(sym).close
+        # Size margin against the actual execution contract's close when available
+        # (falling back to the weighted bar if real_bar is unavailable).
+        real_bar = ctx.real_bar(sym)
+        price = (
+            real_bar.close
+            if (real_bar is not None and np.isfinite(real_bar.close) and real_bar.close > 0)
+            else ctx.bar(sym).close
+        )
         margin_per_lot = price * costs['multiplier'] * costs['margin_rate']
         if margin_per_lot <= 0:
             self._note_zero_lots(
@@ -137,7 +163,11 @@ class CrossSectionalMomentumStrategy(Strategy):
                 'Check the price series and product costs for this product.',
             )
             return 0
-        leg_budget = ctx.equity * self.p['max_gross_margin'] / n_legs
+        total_budget = (
+            ctx.equity * self.p['max_gross_margin']
+            if gross_margin_budget is None else max(0.0, float(gross_margin_budget))
+        )
+        leg_budget = total_budget / n_legs
         margin_lots = int(leg_budget // margin_per_lot)
 
         lots = max(0, min(risk_lots, margin_lots))

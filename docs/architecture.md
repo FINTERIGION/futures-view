@@ -6,11 +6,12 @@ Overview of the repository structure, module responsibilities, and verification 
 
 ```text
 futures-view/
-├── main.py                    # CLI entry point: data / backtest / alert / web
+├── main.py                    # CLI entry point: data / backtest / factor / mine / alert / web
 ├── plotting.py                # Matplotlib chart generator for CLI backtests
 ├── core/                      # Backtest engine & shared primitives
 │   ├── types.py               #   Bar, Fill, Reason
 │   ├── market.py              #   MarketData, ProductPanel, ContractSeries
+│   ├── series.py              #   Roll-adjusted OHLC, term-structure carry, basis daily returns
 │   ├── broker.py              #   Cash, positions, margin, commission, forced liquidation
 │   ├── ledger.py              #   Fill-driven logical trade ledger (TRADE_LOG_FIELDS)
 │   ├── engine.py              #   Four-phase daily loop (OPEN -> INTRABAR -> SIGNAL -> SETTLE)
@@ -20,6 +21,8 @@ futures-view/
 │   ├── indicators.py          #   TA-Lib embedded-NaN guard
 │   ├── factor_ops.py          #   Strictly causal panel operators (ts_* / cs_* / preprocess)
 │   ├── factor_eval.py         #   Vectorized CS + TS factor evaluator, synthesis, redundancy check
+│   ├── factor_expr.py         #   Typed formula AST parser, CSE evaluator, explanation & plugin codegen
+│   ├── factor_mine.py         #   Template Grid / Strongly-Typed GP / Hybrid factor mining engine
 │   ├── registry.py            #   Dynamic module discovery for strategies/, indicators/, factors/
 │   └── params.py              #   Int, Float, Categorical, Str specs and override validation
 ├── factors/                   # CTA factor plugins (tracked examples + gitignored private modules)
@@ -62,7 +65,7 @@ futures-view/
 │   ├── marketcache.py         #   LRU cache over MarketData bundles
 │   ├── barscache.py           #   LRU cache over DataManager DataFrames
 │   ├── static/                #   Built frontend assets (gitignored; written by `npm run build`)
-│   └── routers/               #   auth, products, data, strategies, indicators, backtest, alerts, runs, jobs
+│   └── routers/               #   auth, products, data, strategies, indicators, factors, mining, backtest, alerts, runs, jobs
 ├── webui/                     # Frontend SPA (Vite + React + TypeScript + ECharts)
 │   └── src/
 │       ├── api/               #   Typed fetch client & endpoint wrappers

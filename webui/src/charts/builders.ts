@@ -1,5 +1,5 @@
 import type { EChartsOption } from 'echarts'
-import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
+import { baseOption, categoryAxis, chartTokens, escapeHtml, sliderZoomStyle, valueAxis } from './theme'
 
 /** Compute running peak-to-trough drawdown percentage (<= 0) for an equity series. */
 export function computeDrawdownPct(equities: (number | null)[]): (number | null)[] {
@@ -64,14 +64,14 @@ export function equityDrawdownOption(
         p.seriesName === opts.drawdownLabel ? formatPercentTooltip(p.value) : formatMoneyTooltip(p.value)
       return (
         `<div style="margin:5px 0 0;line-height:1.2">${p.marker ?? ''}` +
-        `<span style="${nameCss};margin-left:2px">${p.seriesName ?? ''}</span>` +
-        `<span style="float:right;margin-left:18px;${valueCss}">${val}</span>` +
+        `<span style="${nameCss};margin-left:2px">${escapeHtml(p.seriesName ?? '')}</span>` +
+        `<span style="float:right;margin-left:18px;${valueCss}">${escapeHtml(val)}</span>` +
         '<div style="clear:both"></div></div>'
       )
     })
     return (
       `<div style="font-size:12px;color:${ink.primary};font-weight:600;line-height:1.2;margin-bottom:2px">` +
-      `${items[0].axisValueLabel ?? ''}</div>${rows.join('')}`
+      `${escapeHtml(items[0].axisValueLabel ?? '')}</div>${rows.join('')}`
     )
   }
 

@@ -150,3 +150,12 @@ def test_coerce_param_uses_spec_type_over_default_type():
     assert coerce_param('ratio', default=2, spec=Float(0.0, 10.0), value=2.5) == pytest.approx(2.5)
     assert coerce_param('mode', default=None, spec=Categorical([None, 'ema']), value='null') is None
 
+
+def test_double_ma_rejects_inverted_period_overrides():
+    from strategies.double_ma import DoubleMaStrategy
+
+    with pytest.raises(ValueError, match='constraints'):
+        validated_overrides(DoubleMaStrategy, {'fast_period': 25, 'slow_period': 20})
+    with pytest.raises(ValueError, match='constraints'):
+        validated_overrides(DoubleMaStrategy, {'fast_period': 20, 'slow_period': 20})
+

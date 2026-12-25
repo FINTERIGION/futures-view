@@ -31,7 +31,7 @@ from web.config import JOB_LOG_BUFFER, JOB_MAX_WORKERS, JOB_RETENTION
 logger = logging.getLogger('futuresview.web')
 
 _MONITORED_LOGGERS = (
-    'futuresview', 'datafeed', 'core', 'factors',
+    'futuresview', 'datafeed', 'core', 'factors', 'strategies', 'indicators',
 )
 
 
@@ -119,7 +119,8 @@ class JobManager:
     """
 
     def __init__(self, max_workers: int = JOB_MAX_WORKERS):
-        self._executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix='ftk-job')
+        self._max_workers = max_workers
+        self._executor: Optional[ThreadPoolExecutor] = None
         self._jobs: Dict[str, Job] = {}
         self._thread_job: Dict[int, str] = {}
         self._lock = threading.Lock()
@@ -129,8 +130,19 @@ class JobManager:
         self._start_lock = threading.RLock()
         self._handler = _ThreadLogHandler(self)
         self._handler.setFormatter(logging.Formatter('%(message)s'))
-        for name in _MONITORED_LOGGERS:
-            logging.getLogger(name).addHandler(self._handler)
+        self.start()
+
+    def start(self) -> None:
+        """Ensure the worker pool is running and log handlers are attached."""
+        with self._lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._max_workers, thread_name_prefix='ftk-job',
+                )
+            for name in _MONITORED_LOGGERS:
+                lg = logging.getLogger(name)
+                if self._handler not in lg.handlers:
+                    lg.addHandler(self._handler)
 
     def _job_for_thread(self, thread_id: int) -> Optional[Job]:
         job_id = self._thread_job.get(thread_id)
@@ -186,6 +198,15 @@ class JobManager:
         ``job.cancel_requested`` and raise or return early when set."""
         job = Job(id=uuid.uuid4().hex[:12], kind=kind)
         with self._start_lock, self._lock:
+            if self._executor is None:
+                self._executor = ThreadPoolExecutor(
+                    max_workers=self._max_workers, thread_name_prefix='ftk-job',
+                )
+                for name in _MONITORED_LOGGERS:
+                    lg = logging.getLogger(name)
+                    if self._handler not in lg.handlers:
+                        lg.addHandler(self._handler)
+            executor = self._executor
             self._jobs[job.id] = job
             self._prune()
 
@@ -207,7 +228,7 @@ class JobManager:
                 self._notify(job)
 
         try:
-            self._executor.submit(_run)
+            executor.submit(_run)
         except Exception:
             with self._lock:
                 self._jobs.pop(job.id, None)
@@ -229,10 +250,19 @@ class JobManager:
             return any(j.status in ('queued', 'running') for j in self._jobs.values())
 
     def shutdown(self, wait: bool = False) -> None:
-        """Detach log handlers and shut down the worker pool cleanly."""
+        """Cancel active jobs, detach log handlers, and shut down the worker pool."""
+        with self._lock:
+            active = [j for j in self._jobs.values() if j.status in ('queued', 'running')]
+            executor = self._executor
+            self._executor = None
+        for job in active:
+            job.cancel_requested = True
+            job._cancel_event.set()
+            self._notify(job)
         for name in _MONITORED_LOGGERS:
             logging.getLogger(name).removeHandler(self._handler)
-        self._executor.shutdown(wait=wait, cancel_futures=True)
+        if executor is not None:
+            executor.shutdown(wait=wait, cancel_futures=True)
 
     @contextlib.contextmanager
     def hold_starts(self):

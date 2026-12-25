@@ -9,11 +9,12 @@ import inspect
 
 from fastapi import APIRouter, HTTPException
 
-from core.registry import reload_package
+from core.registry import REGISTRY_LOCK, reload_package
 from core.params import resolve_space, spec_to_json
 from datafeed.products import PRODUCTS, normalize_symbol
 from strategies import Strategy, discover_strategies, load_registered_strategy
 
+from web.config import display_path
 from web.jobs import manager as job_manager
 from web.serialize import jsonable
 
@@ -70,7 +71,7 @@ def _describe(key: str, cls: type) -> dict:
         'key': key,
         'class_name': cls.__name__,
         'module': cls.__module__,
-        'file': _safe('file', lambda: inspect.getfile(cls), ''),
+        'file': _safe('file', lambda: display_path(inspect.getfile(cls)), ''),
         'docstring': inspect.getdoc(cls) or '',
         'params': _safe('params', lambda: dict(getattr(cls, 'params', {}) or {}), {}),
         'space': space,
@@ -150,13 +151,13 @@ def reload_strategies():
                 detail='A job is running; reloading strategy modules mid-run could '
                        'swap the class object out from under it.',
             )
-        reload_package('strategies', Strategy, on_error=record)
-
-    # Discovery re-tries a module that failed above (it is out of
-    # `sys.modules`), so only add what it found that the reload did not --
-    # a name clash, which only shows up once the classes are compared.
-    discovery_errors: dict = {}
-    found = discover_strategies(errors=discovery_errors)
+        with REGISTRY_LOCK:
+            reload_package('strategies', Strategy, on_error=record)
+            # Discovery re-tries a module that failed above (it is out of
+            # `sys.modules`), so only add what it found that the reload did not --
+            # a name clash, which only shows up once the classes are compared.
+            discovery_errors: dict = {}
+            found = discover_strategies(errors=discovery_errors)
     for mod_name, message in discovery_errors.items():
         failed.setdefault(mod_name, message)
     return jsonable({'reloaded': True, 'strategies': sorted(found), 'failed': failed})

@@ -29,11 +29,15 @@ import inspect
 import pkgutil
 import re
 import sys
+import threading
 from typing import Callable, Optional
 
-__all__ = ['discover_subclasses', 'reload_package', 'snake_name']
+__all__ = ['REGISTRY_LOCK', 'discover_subclasses', 'reload_package', 'snake_name']
 
 _CAMEL_RE = re.compile(r'(?<!^)(?=[A-Z])')
+# Serializes `sys.modules` mutations in `reload_package` against concurrent
+# `discover_subclasses` / catalog / sandbox reads across worker and HTTP threads.
+REGISTRY_LOCK = threading.RLock()
 
 
 def snake_name(cls: type, suffix: str) -> str:
@@ -83,29 +87,30 @@ def discover_subclasses(
     """
     found: dict = {}
     clashes: dict = {}  # short name -> every distinct class claiming it
-    package = importlib.import_module(package_name)
-    for _finder, mod_name, _is_pkg in pkgutil.iter_modules(package.__path__, prefix=f'{package_name}.'):
-        try:
-            module = importlib.import_module(mod_name)
-        except Exception as e:  # noqa: BLE001 -- user code; the handler decides what it means
-            if on_error is None:
-                raise
-            on_error(mod_name, e)
-            continue
-        for _attr_name, obj in inspect.getmembers(module, inspect.isclass):
-            if obj is base:
+    with REGISTRY_LOCK:
+        package = importlib.import_module(package_name)
+        for _finder, mod_name, _is_pkg in pkgutil.iter_modules(package.__path__, prefix=f'{package_name}.'):
+            try:
+                module = importlib.import_module(mod_name)
+            except Exception as e:  # noqa: BLE001 -- user code; the handler decides what it means
+                if on_error is None:
+                    raise
+                on_error(mod_name, e)
                 continue
-            if not issubclass(obj, base):
-                continue
-            if obj.__module__ != module.__name__:
-                continue  # re-exported import, not defined here
-            name = snake_name(obj, suffix)
-            if name not in found:
-                found[name] = obj
-            elif found[name] is not obj:  # an alias (`Foo2 = Foo`) is one class, not a clash
-                bucket = clashes.setdefault(name, [found[name]])
-                if obj not in bucket:
-                    bucket.append(obj)
+            for _attr_name, obj in inspect.getmembers(module, inspect.isclass):
+                if obj is base:
+                    continue
+                if not issubclass(obj, base):
+                    continue
+                if obj.__module__ != module.__name__:
+                    continue  # re-exported import, not defined here
+                name = snake_name(obj, suffix)
+                if name not in found:
+                    found[name] = obj
+                elif found[name] is not obj:  # an alias (`Foo2 = Foo`) is one class, not a clash
+                    bucket = clashes.setdefault(name, [found[name]])
+                    if obj not in bucket:
+                        bucket.append(obj)
 
     for name, classes in clashes.items():
         del found[name]
@@ -149,20 +154,21 @@ def reload_package(
     """
     keep = base.__module__
     prefix = f'{package_name}.'
-    for name in list(sys.modules):
-        if name.startswith(prefix) and name != keep:
-            sys.modules.pop(name, None)
-    # A file created since the last scan may not be in the path finder's
-    # cached directory listing yet.
-    importlib.invalidate_caches()
+    with REGISTRY_LOCK:
+        for name in list(sys.modules):
+            if name.startswith(prefix) and name != keep:
+                sys.modules.pop(name, None)
+        # A file created since the last scan may not be in the path finder's
+        # cached directory listing yet.
+        importlib.invalidate_caches()
 
-    package = importlib.import_module(package_name)
-    for _finder, mod_name, _is_pkg in pkgutil.iter_modules(package.__path__, prefix=prefix):
-        if mod_name == keep:
-            continue
-        try:
-            importlib.import_module(mod_name)
-        except Exception as e:  # noqa: BLE001 -- user code; the handler decides what it means
-            if on_error is None:
-                raise
-            on_error(mod_name, e)
+        package = importlib.import_module(package_name)
+        for _finder, mod_name, _is_pkg in pkgutil.iter_modules(package.__path__, prefix=prefix):
+            if mod_name == keep:
+                continue
+            try:
+                importlib.import_module(mod_name)
+            except Exception as e:  # noqa: BLE001 -- user code; the handler decides what it means
+                if on_error is None:
+                    raise
+                on_error(mod_name, e)

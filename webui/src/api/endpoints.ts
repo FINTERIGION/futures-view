@@ -55,20 +55,22 @@ export const productsApi = {
   update: (code: string, body: ProductInput) => api.put<Product>(`/products/${seg(code)}`, body),
   remove: (code: string, purgeData: boolean) =>
     api.del<{ deleted: string; purged_files: string[] }>(`/products/${seg(code)}?purge_data=${purgeData}`),
-  bars: (code: string, start?: string, end?: string, series?: BarSeries) => {
+  bars: (code: string, start?: string, end?: string, series?: BarSeries, rollMode?: RollMode) => {
     const q = new URLSearchParams()
     if (start) q.set('start', start)
     if (end) q.set('end', end)
     if (series && series !== 'weighted') q.set('series', series)
+    if (rollMode && rollMode !== 'calendar') q.set('roll_mode', rollMode)
     const qs = q.toString()
     return api.get<{ symbol: string; series?: BarSeries; bars: Bar[] }>(
       `/products/${seg(code)}/bars${qs ? `?${qs}` : ''}`,
     )
   },
-  roll: (code: string, start?: string, end?: string) => {
+  roll: (code: string, start?: string, end?: string, rollMode?: RollMode) => {
     const q = new URLSearchParams()
     if (start) q.set('start', start)
     if (end) q.set('end', end)
+    if (rollMode && rollMode !== 'calendar') q.set('roll_mode', rollMode)
     const qs = q.toString()
     return api.get<{ symbol: string; roll: RollPoint[] }>(`/products/${seg(code)}/roll${qs ? `?${qs}` : ''}`)
   },
@@ -116,11 +118,13 @@ export const indicatorsApi = {
     start?: string,
     end?: string,
     series?: BarSeries,
+    rollMode?: RollMode,
   ) => {
     const q = new URLSearchParams()
     if (start) q.set('start', start)
     if (end) q.set('end', end)
     if (series && series !== 'weighted') q.set('series', series)
+    if (rollMode && rollMode !== 'calendar') q.set('roll_mode', rollMode)
     for (const [name, value] of Object.entries(params ?? {})) q.append('p', `${name}=${value}`)
     const qs = q.toString()
     return api.get<IndicatorValues>(`/products/${seg(code)}/indicators/${seg(key)}${qs ? `?${qs}` : ''}`)

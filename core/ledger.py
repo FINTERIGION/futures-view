@@ -79,7 +79,10 @@ class Ledger:
             close_qty = 0
         total_qty = abs(fill.size)
         open_qty = total_qty - close_qty
-        close_comm = fill.commission * close_qty / total_qty if total_qty else 0.0
+        if fill.close_commission is not None:
+            close_comm = float(fill.close_commission)
+        else:
+            close_comm = fill.commission * close_qty / total_qty if total_qty else 0.0
         open_comm = fill.commission - close_comm
 
         row = self._open.get(symbol)

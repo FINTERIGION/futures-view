@@ -899,7 +899,7 @@ def test_a_failed_update_still_invalidates_the_caches(client, monkeypatch):
         time.sleep(0.01)
 
     assert status == 'error'
-    assert sorted(invalidated) == ['bars', 'market']
+    assert set(invalidated) == {'bars', 'market'}
     assert not ({'SA', 'CF'} & data_router._inflight), 'the failed run kept its claim'
 
 
@@ -2292,5 +2292,44 @@ def test_backtest_api_persists_execution_config_and_product_close_today_fee(clie
     assert body['costs']['close_today_rate'] == 0.0
     assert body['costs']['close_today_per_lot'] is None
     client.delete('/api/products/ZZCT')
+
+
+def test_annotate_inf_metrics_includes_annualized_return():
+    out = annotate_inf_metrics({'annualized_return': float('inf'), 'calmar_ratio': 1.0})
+    assert out['annualized_return'] is None
+    assert out['annualized_return_is_inf'] is True
+    assert out['calmar_ratio_is_inf'] is False
+
+
+def test_catalog_file_paths_are_relative_not_absolute(client):
+    for ep in ('/api/strategies', '/api/factors', '/api/indicators'):
+        rows = client.get(ep).json()
+        for row in rows:
+            if row.get('file'):
+                assert not os.path.isabs(row['file']), f'{ep} leaked absolute path: {row["file"]}'
+
+
+def test_product_bars_and_indicator_pass_roll_mode_to_bars_cache(client, monkeypatch):
+    import pandas as pd
+    import web.barscache as barscache_mod
+
+    seen = []
+    dates = pd.bdate_range('2024-01-02', periods=5)
+    frame = pd.DataFrame({
+        'open': [100.0] * 5, 'high': [101.0] * 5, 'low': [99.0] * 5,
+        'close': [100.0] * 5, 'settle': [100.0] * 5,
+        'oi': [1000.0] * 5, 'volume': [500.0] * 5,
+    }, index=dates)
+
+    def fake_get(symbol, start=None, end=None, series='weighted', roll_mode='calendar'):
+        seen.append((symbol, series, roll_mode))
+        return frame
+
+    monkeypatch.setattr(barscache_mod.cache, 'get', fake_get)
+    r_bars = client.get('/api/products/SA/bars?series=main&roll_mode=oi')
+    assert r_bars.status_code == 200
+    r_ind = client.get('/api/products/SA/indicators/ma?series=main_adj&roll_mode=oi')
+    assert r_ind.status_code == 200
+    assert seen == [('SA', 'main', 'oi'), ('SA', 'main_adj', 'oi')]
 
 

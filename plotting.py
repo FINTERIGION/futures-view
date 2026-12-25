@@ -21,8 +21,9 @@ from matplotlib.gridspec import GridSpec
 logger = logging.getLogger(__name__)
 
 
-# Global plotting style
-plt.rcParams.update({
+# Plot-scoped style applied via `plt.rc_context(_STYLE_RC)` instead of
+# mutating global `plt.rcParams` at import time.
+_STYLE_RC = {
     'font.sans-serif': ['DejaVu Sans', 'SimHei', 'Arial Unicode MS'],
     'axes.unicode_minus': False,
     'figure.facecolor': '#0d1117',
@@ -35,7 +36,7 @@ plt.rcParams.update({
     'text.color':       '#c9d1d9',
     'legend.facecolor': '#161b22',
     'legend.edgecolor': '#30363d',
-})
+}
 
 COLOR_UP    = '#3fb950'   # green (profit / long)
 COLOR_DOWN  = '#f85149'   # red   (loss / short)
@@ -114,9 +115,13 @@ class BacktestPlotter:
         if not self._equity_df.empty:
             self._equity_df['date'] = pd.to_datetime(self._equity_df['date'])
             self._equity_df.set_index('date', inplace=True)
-            self._equity_df['cum_return'] = (
-                self._equity_df['equity'] / self._equity_df['equity'].iloc[0] - 1
-            ) * 100
+            base_cash = (self.metrics or {}).get('initial_cash') or self.config.get('initial_cash')
+            if base_cash is None or base_cash <= 0:
+                base_cash = float(self._equity_df['equity'].iloc[0])
+            if base_cash and base_cash > 0:
+                self._equity_df['cum_return'] = (self._equity_df['equity'] / base_cash - 1.0) * 100.0
+            else:
+                self._equity_df['cum_return'] = 0.0
 
         # Per-product position series, extracted from the {symbol: lots} dict
         # recorded for every bar.
@@ -142,13 +147,14 @@ class BacktestPlotter:
           'summary':  str,   # four-in-one summary
         }
         """
-        paths = {}
-        paths['equity']   = self._plot_equity_curve()
-        paths['returns']  = self._plot_return_curve()
-        paths['position'] = self._plot_position()
-        paths['signals']  = self._plot_price_signals()
-        paths['summary']  = self._plot_summary()
-        return paths
+        with plt.rc_context(_STYLE_RC):
+            paths = {}
+            paths['equity']   = self._plot_equity_curve()
+            paths['returns']  = self._plot_return_curve()
+            paths['position'] = self._plot_position()
+            paths['signals']  = self._plot_price_signals()
+            paths['summary']  = self._plot_summary()
+            return paths
 
     # ------------------------------------------------------------------
     # Chart 1: equity curve
@@ -255,7 +261,9 @@ class BacktestPlotter:
     def _plot_position(self) -> str:
         symbols = self.symbols or ['position']
         n = len(symbols)
-        fig, axes = plt.subplots(n, 1, figsize=(12, min(3 * n, 18)), sharex=True, squeeze=False)
+        height = max(3.5, min(2.6 * n, 110.0))
+        dpi = 150 if n <= 15 else 100
+        fig, axes = plt.subplots(n, 1, figsize=(12, height), sharex=True, squeeze=False)
         try:
             axes = axes[:, 0]
 
@@ -294,7 +302,7 @@ class BacktestPlotter:
                 f"{self._strategy_name}_position_{self._ts}.png"
             )
             fig.tight_layout(rect=[0, 0, 1, 0.96])
-            fig.savefig(path, dpi=150, bbox_inches='tight')
+            fig.savefig(path, dpi=dpi, bbox_inches='tight')
             logger.info("Position chart saved: %s", path)
             return path
         finally:
@@ -307,7 +315,9 @@ class BacktestPlotter:
     def _plot_price_signals(self) -> str:
         symbols = self.symbols or list(self.price_dfs.keys())
         n = len(symbols) or 1
-        fig, axes = plt.subplots(n, 1, figsize=(14, min(4 * n, 24)), sharex=True, squeeze=False)
+        height = max(4.5, min(3.2 * n, 130.0))
+        dpi = 150 if n <= 15 else 100
+        fig, axes = plt.subplots(n, 1, figsize=(14, height), sharex=True, squeeze=False)
         try:
             axes = axes[:, 0]
 
@@ -379,7 +389,7 @@ class BacktestPlotter:
                 f"{self._strategy_name}_signals_{self._ts}.png"
             )
             fig.tight_layout(rect=[0, 0, 1, 0.96])
-            fig.savefig(path, dpi=150, bbox_inches='tight')
+            fig.savefig(path, dpi=dpi, bbox_inches='tight')
             logger.info("Price & signals chart saved: %s", path)
             return path
         finally:

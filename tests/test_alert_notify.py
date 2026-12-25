@@ -814,3 +814,55 @@ def test_monitor_cash_and_start_api_and_sqlite_schema_migration(client, tmp_path
     assert run_row['config'] == {'roll_mode': 'oi', 'limit_lock_pct': 0.035}
 
 
+def test_notifier_blocks_alibaba_metadata_runtime_port_and_malicious_proxy(monkeypatch):
+    import web.config as web_config
+
+    monkeypatch.setenv('FT_WEB_PORT', '8888')
+    monkeypatch.setattr(web_config, '_OBSERVED_PANEL_PORTS', {9123})
+    wh = notifiers.get_provider('webhook')
+
+    for bad_url in (
+        'http://100.100.100.200/latest/meta-data/',
+        'http://metadata.tencentyun.com/latest/meta-data/',
+        'http://127.0.0.1:9123/api/products',
+        'http://localhost:9123/api/alerts/dispatch',
+    ):
+        with pytest.raises(ValueError):
+            wh.validate_config({'url': bad_url})
+
+    for bad_proxy in (
+        'http://169.254.169.254:80',
+        'http://100.100.100.200:80',
+        'http://127.0.0.1:8888',
+        'http://localhost:9123',
+    ):
+        with pytest.raises(ValueError):
+            wh.validate_config({'url': 'https://hooks.example.com/a', 'proxy': bad_proxy})
+
+    # Legitimate local proxy on non-panel port remains allowed.
+    ok = wh.validate_config({'url': 'https://hooks.example.com/a', 'proxy': 'http://127.0.0.1:9191'})
+    assert ok['proxy'] == 'http://127.0.0.1:9191'
+
+    # DNS-rebinding defense: pinned transport backend validates resolved IP right before connect_tcp
+    transport = notifiers._build_pinned_transport(field_name='url')
+    assert transport is not None
+    try:
+        backend = transport._pool._network_backend
+        monkeypatch.setattr(
+            notifiers.socket,
+            'getaddrinfo',
+            lambda host, port, type=0: [(2, 1, 6, '', ('169.254.169.254', port))],
+        )
+        with pytest.raises(ValueError, match='cloud metadata'):
+            backend.connect_tcp('rebind.example.com', 443)
+        monkeypatch.setattr(
+            notifiers.socket,
+            'getaddrinfo',
+            lambda host, port, type=0: [(2, 1, 6, '', ('127.0.0.1', 9123))],
+        )
+        with pytest.raises(ValueError, match='panel port'):
+            backend.connect_tcp('rebind.example.com', 9123)
+    finally:
+        transport.close()
+
+

@@ -29,7 +29,7 @@ from web.config import MARKET_CACHE_SIZE
 
 logger = logging.getLogger('futuresview.web')
 
-_Key = Tuple[str, str, Optional[str], Optional[str]]
+_Key = Tuple[str, str, Optional[str], Optional[str], str]
 
 #: Frames are far smaller than a ``MarketData`` panel and the fan-out is per
 #: *indicator*, not per run, so this holds more entries than the market cache.
@@ -44,8 +44,14 @@ class BarsCache:
         self._generation = 0
 
     @staticmethod
-    def _key(symbol: str, series: str, start: Optional[str], end: Optional[str]) -> _Key:
-        return (symbol, series, start, end)
+    def _key(
+        symbol: str,
+        series: str,
+        start: Optional[str],
+        end: Optional[str],
+        roll_mode: str = 'calendar',
+    ) -> _Key:
+        return (symbol, series, start, end, roll_mode)
 
     def get(
         self,
@@ -53,13 +59,18 @@ class BarsCache:
         start: Optional[str] = None,
         end: Optional[str] = None,
         series: str = 'weighted',
+        roll_mode: str = 'calendar',
     ):
         """Return a product's daily frame for ``series`` (``weighted``, ``main``,
-        or ``m01``..``m12``). Raises whatever ``load_series_dataframe`` raises
+        ``main_adj``, or ``m01``..``m12``) under ``roll_mode`` (``calendar`` or
+        ``oi``). Raises whatever ``load_series_dataframe`` raises
         (``FileNotFoundError`` / ``ValueError``), so callers keep the route
         error mapping unchanged."""
         norm_series = normalize_series_name(series)
-        key = self._key(symbol, norm_series, start, end)
+        norm_roll = str(roll_mode or 'calendar').strip().lower()
+        if norm_roll not in ('calendar', 'oi'):
+            raise ValueError(f"Unsupported roll_mode {roll_mode!r}; expected 'calendar' or 'oi'")
+        key = self._key(symbol, norm_series, start, end, norm_roll)
         with self._lock:
             hit = self._store.get(key)
             if hit is not None:
@@ -68,9 +79,16 @@ class BarsCache:
             gen = self._generation
 
         # Outside the lock: a slow read must not block every other symbol.
-        df = DataManager(symbols=[symbol]).load_series_dataframe(
-            series=norm_series, start_date=start, end_date=end, symbol=symbol,
-        )
+        dm = DataManager(symbols=[symbol])
+        if norm_roll == 'calendar':
+            df = dm.load_series_dataframe(
+                series=norm_series, start_date=start, end_date=end, symbol=symbol,
+            )
+        else:
+            df = dm.load_series_dataframe(
+                series=norm_series, start_date=start, end_date=end, symbol=symbol,
+                roll_mode=norm_roll,
+            )
         with self._lock:
             if self._generation == gen:
                 self._store[key] = df

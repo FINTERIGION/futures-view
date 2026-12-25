@@ -1,7 +1,7 @@
 import type { EChartsOption } from 'echarts'
 import type { MineCandidate, MineEvolutionPoint, MineSplitSummary } from '../api/types'
 import { nearestCategory } from './align'
-import { baseOption, categoryAxis, chartTokens, sliderZoomStyle, valueAxis } from './theme'
+import { baseOption, categoryAxis, chartTokens, escapeHtml, sliderZoomStyle, valueAxis } from './theme'
 
 const fmtNum = (v: unknown, digits = 3) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(digits) : '--')
 const fmtPct = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? `${v.toFixed(2)}%` : '--')
@@ -108,8 +108,8 @@ export function overfitScatterOption(
         if (!d) return ''
         return (
           `<div style="font-size:12px;max-width:300px;white-space:normal">` +
-          `<strong>#${d.rank}</strong> <code style="font-family:monospace">${d.expr}</code><br/>` +
-          `${labels.xLabel}: <b>${fmtNum(d.value[0], 3)}</b> · ${labels.yLabel}: <b>${fmtNum(d.value[1], 3)}</b>` +
+          `<strong>#${d.rank}</strong> <code style="font-family:monospace">${escapeHtml(d.expr)}</code><br/>` +
+          `${escapeHtml(labels.xLabel)}: <b>${fmtNum(d.value[0], 3)}</b> · ${escapeHtml(labels.yLabel)}: <b>${fmtNum(d.value[1], 3)}</b>` +
           `</div>`
         )
       },
@@ -294,7 +294,7 @@ export function crossCorrHeatmapOption(
       formatter: (raw: unknown) => {
         const v = (raw as { value?: [number, number, number] })?.value
         if (!v) return ''
-        return `${rowKeys[v[1]]} vs ${colKeys[v[0]]}: <b>${v[2].toFixed(2)}</b>`
+        return `${escapeHtml(rowKeys[v[1]] ?? '')} vs ${escapeHtml(colKeys[v[0]] ?? '')}: <b>${v[2].toFixed(2)}</b>`
       },
     },
     xAxis: {

@@ -91,4 +91,30 @@ describe('miningBuilders', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((hm.series as any[])[0].data).toHaveLength(2)
   })
+
+  it('escapes HTML payloads in scatter and cross-correlation heatmap tooltips', () => {
+    const xssCand: MineCandidate = { ...CAND, expr: '<img src=x onerror=alert(1)>' }
+    const sc = overfitScatterOption(true, [xssCand], 'oos', 'c1', {
+      xLabel: '<b>Train</b>',
+      yLabel: 'OOS',
+      passed: 'Passed',
+      warning: 'Warn',
+      decay: 'Decay',
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const scHtml = (sc.tooltip as any).formatter({
+      data: { rank: 1, expr: xssCand.expr, value: [0.5, 0.4] },
+    }) as string
+    expect(scHtml).not.toContain('<img')
+    expect(scHtml).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(scHtml).toContain('&lt;b&gt;Train&lt;/b&gt;')
+
+    const hm = crossCorrHeatmapOption(true, ['<script>x</script>'], ['<svg/onload=1>'], [[0.5]])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hmHtml = (hm.tooltip as any).formatter({ value: [0, 0, 0.5] }) as string
+    expect(hmHtml).not.toContain('<script>')
+    expect(hmHtml).not.toContain('<svg')
+    expect(hmHtml).toContain('&lt;script&gt;x&lt;/script&gt;')
+    expect(hmHtml).toContain('&lt;svg/onload=1&gt;')
+  })
 })

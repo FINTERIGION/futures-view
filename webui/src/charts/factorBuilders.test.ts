@@ -79,5 +79,27 @@ describe('factorBuilders', () => {
     )
     expect(hm.visualMap).toBeDefined()
     expect((hm.series as Array<{ data: unknown[] }>)[0].data.length).toBe(4)
+
+    // XSS escaping on factor labels/keys in heatmap and axis tooltips
+    const xssHm = correlationHeatmapOption(true, ['<img src=x onerror=1>', 'safe'], [[1, 0.2], [0.2, 1]])
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const hmHtml = (xssHm.tooltip as any).formatter({ value: [0, 1, 0.2] }) as string
+    expect(hmHtml).not.toContain('<img')
+    expect(hmHtml).toContain('&lt;img src=x onerror=1&gt;')
+
+    const xssEq = quantileEquityOption(
+      true,
+      ['2024-01-01'],
+      [],
+      { grossEquity: [1], netEquity: [1], grossLabel: '<b>Gross</b>', netLabel: 'Net' },
+      'ts',
+    )
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const eqHtml = (xssEq.tooltip as any).formatter([
+      { axisValueLabel: '<svg/onload=1>', seriesName: '<b>Gross</b>', value: 1.0, marker: '' },
+    ]) as string
+    expect(eqHtml).not.toContain('<svg')
+    expect(eqHtml).not.toContain('<b>Gross</b>')
+    expect(eqHtml).toContain('&lt;b&gt;Gross&lt;/b&gt;')
   })
 })

@@ -246,6 +246,19 @@ def test_close_today_commission_applies_only_to_same_bar_opened_lots():
         # New short leg has today_opened=1 on bar 1
         assert b2.positions[('ZZ_SUR', 'ZZ2509')].today_opened == 1
         assert b2.positions[('ZZ_SUR', 'ZZ2509')].today_bar == 1
+
+        # FIFO partial close: 1 overnight + 2 opened today, partial close of 1 lot
+        # closes the overnight lot first (regular 2.0, not close-today 6.0).
+        b3 = Broker(100_000.0)
+        b3.fill('ZZ_SUR', 'ZZ2509', 1, 100.0, 0, D)      # 1 overnight
+        b3.fill('ZZ_SUR', 'ZZ2509', 2, 100.0, 1, D)      # +2 today (total 3)
+        f_part1 = b3.fill('ZZ_SUR', 'ZZ2509', -1, 100.0, 1, D)
+        assert f_part1.commission == pytest.approx(2.0)
+        assert b3.positions[('ZZ_SUR', 'ZZ2509')].today_opened == 2
+        # Closing 1 more lot now hits today-opened lots -> close-today 6.0
+        f_part2 = b3.fill('ZZ_SUR', 'ZZ2509', -1, 100.0, 1, D)
+        assert f_part2.commission == pytest.approx(6.0)
+        assert b3.positions[('ZZ_SUR', 'ZZ2509')].today_opened == 1
     finally:
         PRODUCTS.pop('ZZ_FREE', None)
         PRODUCTS.pop('ZZ_SUR', None)

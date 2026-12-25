@@ -173,3 +173,33 @@ def test_same_direction_scale_in_does_not_book_add_as_partial_close():
     equity, _, _ = b.valuation()
     assert abs(lg.reconciliation_drift(equity, 200_000.0)) < 1e-6
 
+
+def test_flip_commission_attribution_assigns_close_today_fee_to_closed_trade():
+    """On a same-bar flip with asymmetric close-today fees, the closing fee belongs
+    exclusively to the closed trade and the regular opening fee to the new trade."""
+    from datafeed.products import PRODUCTS
+
+    PRODUCTS['ZZ_FLIP'] = {
+        'exchange': 'CZCE', 'name': 'FlipCT', 'name_zh': '反手平今', 'start_year': 2020,
+        'multiplier': 10.0, 'tick_size': 1.0, 'margin_rate': 0.1,
+        'commission_per_lot': 2.0, 'close_today_per_lot': 10.0,
+    }
+    try:
+        b = Broker(100_000.0)
+        lg = Ledger()
+        _do(b, lg, 'ZZ_FLIP', 'ZZ2509', 1, 100.0, 0)    # open long 1 @regular 2.0
+        _do(b, lg, 'ZZ_FLIP', 'ZZ2509', -2, 105.0, 0)   # same-bar flip: close 1 @10.0 + open short 1 @2.0
+
+        assert len(lg.trades) == 1
+        closed = lg.trades[0]
+        assert closed['commission'] == pytest.approx(2.0 + 10.0)
+        assert lg._open['ZZ_FLIP']['commission'] == pytest.approx(2.0)
+
+        lg.finish(b, D, last_bar=0)
+        assert len(lg.trades) == 2
+        assert lg.trades[1]['commission'] == pytest.approx(2.0)
+        equity, _, _ = b.valuation()
+        assert abs(lg.reconciliation_drift(equity, 100_000.0)) < 1e-6
+    finally:
+        PRODUCTS.pop('ZZ_FLIP', None)
+

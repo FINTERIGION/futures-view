@@ -389,3 +389,27 @@ def test_factor_evaluation_input_and_mode_guards():
     single = build_market({'SA': market.products['SA']}, market.n_bars, start='2024-01-01')
     with pytest.raises(ValueError, match='at least 2 symbols'):
         run_factor_evaluation(single, [{'key': 'ewmac', 'weight': 1.0}], mode='cs')
+
+
+def test_ts_composite_fdm_rescales_weakly_correlated_factors_causally():
+    """Combining weakly correlated TS forecasts must apply a causal diversification
+    multiplier so average |signal| stays near ~1.0 instead of shrinking as 1/sqrt(K)."""
+    from core.factor_eval import _rescale_ts_composite
+
+    rng = np.random.default_rng(7)
+    # Average of 4 independent unit-avg-abs signals has avg |raw_comp| ~= 0.5
+    raw_parts = [rng.choice([-1.0, 1.0], size=(3, 200)) for _ in range(4)]
+    raw_comp = sum(raw_parts) / 4.0
+    scaled = _rescale_ts_composite(raw_comp, preprocess='forecast', ts_window=60)
+
+    # Strictly causal: perturbing the second half leaves the first half untouched.
+    perturbed = raw_comp.copy()
+    perturbed[:, 100:] *= 0.25
+    scaled2 = _rescale_ts_composite(perturbed, preprocess='forecast', ts_window=60)
+    np.testing.assert_allclose(scaled[:, :100], scaled2[:, :100], equal_nan=True)
+
+    # Post-warmup avg |scaled| is restored near ~1.0 (much larger than unscaled ~0.5)
+    raw_mag = float(np.mean(np.abs(raw_comp[:, 60:])))
+    scaled_mag = float(np.mean(np.abs(scaled[:, 60:])))
+    assert scaled_mag > raw_mag * 1.4
+    assert np.nanmax(np.abs(scaled)) <= 2.0 + 1e-12

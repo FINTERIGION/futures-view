@@ -55,6 +55,7 @@ The same functions also run without a browser. Backtest outputs land in `results
 ```bash
 python main.py data
 python main.py factor --symbols SA FG CF C RB HC --factors vol_adj_momentum:1 term_structure_carry:1 --mode cs --check-corr
+python main.py mine --symbols SA FG CF C RB HC --mode cs --method hybrid --generations 10
 python main.py backtest --symbols CF FG --start 2020-01-01 --end 2026-12-31 --strategy double_ma --cash 100000
 python main.py alert
 ```

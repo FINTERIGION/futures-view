@@ -178,3 +178,62 @@ def test_data_manager_main_adj_eliminates_roll_jump_and_anchors_to_latest(tmp_pa
     assert adj['close'].iloc[-1] == pytest.approx(165.375)
     rets = adj['close'].to_numpy()[1:] / adj['close'].to_numpy()[:-1] - 1.0
     np.testing.assert_allclose(rets, 0.05, rtol=1e-12)
+
+
+def test_adjusted_ohlc_and_main_adj_do_not_double_count_sparse_contract_gaps(tmp_path, monkeypatch):
+    """If the incoming contract printed weeks earlier, went dark while the old
+    contract drove returns, and only resumed on roll day, roll day must NOT add
+    the incoming contract's stale multi-week jump on top of the old contract's gains."""
+    # Bars 0..3 active SA505 (+10%/bar: 100, 110, 121, 133.1); bar 4 rolls to SA509.
+    # SA509 printed once at bar 0 (100) and then only on bar 4 (150), with NO bar 3 print.
+    old = {i: (100 * 1.1**i,) * 5 + (5000.0, 1000.0) for i in range(4)}
+    new = {
+        0: (100.0, 100.0, 100.0, 100.0, 100.0, 100.0, 10.0),
+        4: (150.0, 150.0, 150.0, 150.0, 150.0, 6000.0, 1000.0),
+    }
+    panel = build_panel(
+        'SA', 5,
+        weighted={'session': [1.0] * 5, 'close': [100.0] * 5},
+        contracts={'SA505': old, 'SA509': new},
+        contract_by_bar=['SA505', 'SA505', 'SA505', 'SA505', 'SA509'],
+    )
+    adj = adjusted_ohlc(panel, anchor='first')
+    # Bar 4 has no bar-3 print on SA509 -> logret[4] == 0 (no double-counted 50% jump!).
+    assert adj['close'][4] == pytest.approx(adj['close'][3], rel=1e-12)
+
+    # Same invariant for DataManager main_adj
+    rows = [
+        ('2025-03-26', 'SA2505', 100.0, 100.0, 100.0, 100.0, 5000, 1000, 100.0),
+        ('2025-03-26', 'SA2509', 100.0, 100.0, 100.0, 100.0, 100, 10, 100.0),
+        ('2025-03-31', 'SA2505', 110.0, 110.0, 110.0, 110.0, 5000, 1000, 110.0),
+        # SA2509 did NOT print on 2025-03-31; resumes on roll day 2025-04-01 at 150
+        ('2025-04-01', 'SA2509', 150.0, 150.0, 150.0, 150.0, 6000, 1200, 150.0),
+    ]
+    pd.DataFrame(
+        rows, columns=['date', 'contract', 'open', 'high', 'low', 'close', 'oi', 'volume', 'settle']
+    ).to_csv(tmp_path / 'SA.csv', index=False)
+    monkeypatch.setattr(DataManager, 'DATA_DIR', str(tmp_path))
+    dm = DataManager(symbols=['SA'], update=False)
+    main_adj = dm.load_series_dataframe('main_adj')
+    # 2025-03-31 -> 2025-04-01 return must be 0%, not +50% on top of +10%
+    assert main_adj['close'].iloc[-1] == pytest.approx(main_adj['close'].iloc[-2], rel=1e-12)
+
+
+def test_basis_daily_returns_does_not_emit_multi_week_gap_as_single_day_jump():
+    from core.series import basis_daily_returns
+
+    n = 15
+    dates = np.array([np.datetime64('2025-01-01') + np.timedelta64(i, 'D') for i in range(n)])
+    # Near trades every day (bar 0..14); far trades on bar 0..1, disappears for bars 2..13,
+    # and reappears on bar 14 after a huge 40% move.
+    near = {i: (100.0, 101.0, 99.0, 100.0, 100.0, 5000.0, 500.0) for i in range(n)}
+    far = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 3000.0, 300.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 3000.0, 300.0),
+        14: (140.0, 141.0, 139.0, 140.0, 140.0, 3000.0, 300.0),
+    }
+    panel = build_panel('SA', n, contracts={'SA505': near, 'SA509': far}, contract_by_bar=['SA505'] * n)
+    br = basis_daily_returns(panel, dates)
+    assert br[1] == pytest.approx(0.0)
+    # Bar 14 must NOT report the 13-day cumulative -log(1.4) jump as a single daily return.
+    assert np.isnan(br[14])

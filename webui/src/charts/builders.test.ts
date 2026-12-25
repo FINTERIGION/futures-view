@@ -62,4 +62,21 @@ describe('equityDrawdownOption', () => {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     expect((opt.series as any[])).toHaveLength(1)
   })
+
+  it('escapes HTML payloads in equity/drawdown tooltip formatter', () => {
+    const opt = equityDrawdownOption(true, dates, equities, {
+      showDrawdown: true,
+      equityLabel: '<img src=x onerror=alert(1)>',
+      drawdownLabel: 'Drawdown',
+    })
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const fmt = (opt.tooltip as any).formatter as (p: unknown) => string
+    const html = fmt([
+      { axisValueLabel: '<script>x</script>', seriesName: '<img src=x onerror=alert(1)>', value: 100, marker: '' },
+    ])
+    expect(html).not.toContain('<img')
+    expect(html).not.toContain('<script>')
+    expect(html).toContain('&lt;img src=x onerror=alert(1)&gt;')
+    expect(html).toContain('&lt;script&gt;x&lt;/script&gt;')
+  })
 })

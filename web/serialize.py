@@ -61,7 +61,12 @@ def jsonable(obj: Any) -> Any:
 # a strategy that never lost is not a data error, so the field stays present
 # with its value nulled by `jsonable`, and the frontend renders it as "∞"
 # rather than blank by checking membership here.
-INF_CAPABLE_METRIC_FIELDS = ('calmar_ratio', 'profit_factor', 'profit_loss_ratio')
+INF_CAPABLE_METRIC_FIELDS = (
+    'annualized_return',
+    'calmar_ratio',
+    'profit_factor',
+    'profit_loss_ratio',
+)
 
 
 def annotate_inf_metrics(metrics: dict) -> dict:

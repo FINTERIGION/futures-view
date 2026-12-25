@@ -88,7 +88,9 @@ class Broker:
         if pos.today_bar != bar_index or pos.today_opened <= 0:
             return 0
         closing = min(abs(pos.size), abs(size))
-        return min(closing, pos.today_opened)
+        # Exchange default is FIFO: close overnight lots first, then same-bar (close-today) lots.
+        overnight = max(0, abs(pos.size) - pos.today_opened)
+        return max(0, closing - overnight)
 
     def fill(
         self,
@@ -107,7 +109,18 @@ class Broker:
         key = (symbol, contract)
         pos = self.positions.get(key)
         ct_lots = self._close_today_lots(pos, size, bar_index)
-        comm = self.commission(symbol, lots, price, close_today_lots=ct_lots)
+        if pos is None or pos.size == 0 or (size > 0) == (pos.size > 0):
+            close_comm = 0.0
+            comm = self.commission(symbol, lots, price, close_today_lots=0)
+        else:
+            closing_lots = min(abs(pos.size), lots)
+            opening_lots = lots - closing_lots
+            close_comm = self.commission(symbol, closing_lots, price, close_today_lots=ct_lots)
+            open_comm = (
+                self.commission(symbol, opening_lots, price, close_today_lots=0)
+                if opening_lots > 0 else 0.0
+            )
+            comm = close_comm + open_comm
         self.cash -= comm
 
         realized = 0.0
@@ -156,7 +169,7 @@ class Broker:
         return Fill(
             bar_index=bar_index, date=date, symbol=symbol, contract=contract,
             size=size, price=price, commission=comm, reason=reason,
-            realized_pnl=realized,
+            realized_pnl=realized, close_commission=close_comm,
         )
 
     # ------------------------------------------------------------------

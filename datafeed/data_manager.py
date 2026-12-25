@@ -286,9 +286,8 @@ class DataManager:
             work_raw.sort_values(['_feed', 'date'])
             .drop_duplicates(subset=['_feed', 'date'], keep='last')
         )
-        work_raw['_prev_close'] = work_raw.groupby('_feed', sort=False)['close'].shift(1)
-        prev_lookup = dict(
-            zip(zip(work_raw['_feed'], work_raw['date']), work_raw['_prev_close'])
+        close_lookup = dict(
+            zip(zip(work_raw['_feed'], work_raw['date']), work_raw['close'])
         )
 
         sel = selected.copy()
@@ -300,17 +299,19 @@ class DataManager:
         full = cls._finalize_contract_series(sel, symbol, 'main_adj')
         closes = full['close'].to_numpy(dtype='float64')
         logret = np.zeros(len(full), dtype='float64')
+        prev_valid_dt = None
         for idx, (fname, dt) in enumerate(zip(feed_col, dates_col)):
             cur = float(closes[idx])
-            prev = prev_lookup.get((fname, dt))
-            if (
-                prev is not None
-                and math.isfinite(float(prev))
-                and float(prev) > 0
-                and math.isfinite(cur)
-                and cur > 0
-            ):
-                logret[idx] = math.log(cur / float(prev))
+            if not (math.isfinite(cur) and cur > 0):
+                continue
+            # Look up the active contract's close specifically on the previous
+            # valid continuous date so a sparse contract never double-counts
+            # returns already accumulated by the prior contract across a gap.
+            if prev_valid_dt is not None:
+                prev = close_lookup.get((fname, prev_valid_dt))
+                if prev is not None and math.isfinite(float(prev)) and float(prev) > 0:
+                    logret[idx] = math.log(cur / float(prev))
+            prev_valid_dt = dt
         full['_cum'] = np.cumsum(logret)
 
         if start_date:

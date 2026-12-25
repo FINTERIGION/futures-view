@@ -138,6 +138,7 @@ def product_bars(
     start: str = None,
     end: str = None,
     series: str = Query('weighted'),
+    roll_mode: str = Query('calendar'),
 ):
     code = normalize_symbol(code)
     try:
@@ -146,7 +147,10 @@ def product_bars(
         raise HTTPException(status_code=404, detail=f'Unknown product {code!r}') from None
     try:
         norm_series = normalize_series_name(series)
-        df = bars_cache.get(code, start, end, series=norm_series)
+        if roll_mode == 'calendar':
+            df = bars_cache.get(code, start, end, series=norm_series)
+        else:
+            df = bars_cache.get(code, start, end, series=norm_series, roll_mode=roll_mode)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ValueError as e:

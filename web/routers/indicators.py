@@ -13,7 +13,6 @@ class contract and ``docs/indicator.md`` for the user-facing version.
 from __future__ import annotations
 
 import inspect
-import threading
 
 import numpy as np
 from fastapi import APIRouter, HTTPException, Query
@@ -31,9 +30,10 @@ from indicators.base import (
 )
 
 from core.params import parse_param_value, resolve_space, spec_to_json, validated_overrides
-from core.registry import reload_package
+from core.registry import REGISTRY_LOCK, reload_package
 
 from web.barscache import cache as bars_cache
+from web.config import display_path
 from web.serialize import jsonable
 
 router = APIRouter(prefix='/api', tags=['indicators'])
@@ -90,7 +90,7 @@ def _describe(key: str, cls: type) -> dict:
         'label': _safe('label', lambda: str(getattr(cls, 'label', '') or '') or key.replace('_', ' ').upper(), key),
         'class_name': cls.__name__,
         'module': cls.__module__,
-        'file': _safe('file', lambda: inspect.getfile(cls), ''),
+        'file': _safe('file', lambda: display_path(inspect.getfile(cls)), ''),
         'docstring': inspect.getdoc(cls) or '',
         'pane': 'sub' if getattr(cls, 'pane', 'main') == 'sub' else 'main',
         'precision': _safe('precision', lambda: int(getattr(cls, 'precision', 2)), 2),
@@ -152,19 +152,21 @@ def _catalog() -> list:
 
 @router.get('/indicators')
 def list_indicators():
-    return jsonable(_catalog())
+    with _reload_lock:
+        return jsonable(_catalog())
 
 
 @router.get('/indicators/{key}')
 def get_indicator(key: str):
-    try:
-        cls = load_registered_indicator(key)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail=str(e)) from e
+    with _reload_lock:
+        try:
+            cls = load_registered_indicator(key)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail=str(e)) from e
     return jsonable(_describe(key, cls))
 
 
-_reload_lock = threading.Lock()
+_reload_lock = REGISTRY_LOCK
 
 
 @router.post('/indicators/reload')
@@ -263,6 +265,7 @@ def product_indicator(
     start: str = None,
     end: str = None,
     series: str = Query('weighted'),
+    roll_mode: str = Query('calendar'),
     p: list[str] = Query(default_factory=list),
 ):
     """Indicator values for one product, over the same bars the chart draws.
@@ -288,7 +291,10 @@ def product_indicator(
 
     try:
         norm_series = normalize_series_name(series)
-        df = bars_cache.get(code, start, end, series=norm_series)
+        if roll_mode == 'calendar':
+            df = bars_cache.get(code, start, end, series=norm_series)
+        else:
+            df = bars_cache.get(code, start, end, series=norm_series, roll_mode=roll_mode)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e)) from e
     except ValueError as e:

@@ -28,7 +28,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
-from web.config import panel_port
+from web.config import panel_ports
 
 logger = logging.getLogger('futuresview.web')
 
@@ -73,6 +73,13 @@ _METADATA_HOSTS = frozenset({
     'metadata.goog',
     'metadata',
     'instance-data',
+    'metadata.tencentyun.com',
+    'metadata.aliyun.com',
+})
+
+_METADATA_IPS = frozenset({
+    '100.100.100.200',  # Alibaba Cloud ECS metadata
+    'fd00:ec2::254',    # AWS EC2 IPv6 IMDS
 })
 
 _SENSITIVE_HEADER_NAMES = frozenset({
@@ -170,18 +177,28 @@ def _local_host_ips() -> set:
     return ips
 
 
-def _check_ip_allowed(ip_str: str, port: int, my_port: int, *, field_name: str) -> None:
+def _check_ip_allowed(
+    ip_str: str, port: int, blocked_ports: Iterable[int], *, field_name: str,
+) -> None:
     ip_obj = ipaddress.ip_address(ip_str)
     if isinstance(ip_obj, ipaddress.IPv6Address) and ip_obj.ipv4_mapped is not None:
         ip_obj = ip_obj.ipv4_mapped
-    if ip_obj.is_link_local or str(ip_obj) == 'fd00:ec2::254':
+    if ip_obj.is_link_local or str(ip_obj) in _METADATA_IPS:
         raise ValueError(f'{field_name} must not target cloud metadata or link-local addresses')
-    if port == my_port and (
+    if port in blocked_ports and (
         ip_obj.is_loopback or ip_obj.is_unspecified or str(ip_obj) in _local_host_ips()
     ):
         raise ValueError(
-            f'{field_name} must not target the local FuturesView panel port ({my_port})',
+            f'{field_name} must not target the local FuturesView panel port ({port})',
         )
+
+
+def _default_port_for_scheme(scheme: str) -> int:
+    if scheme == 'https':
+        return 443
+    if scheme in ('socks5', 'socks5h'):
+        return 1080
+    return 80
 
 
 def _check_outbound_url(url: str, *, field_name: str, resolve_dns: bool = False) -> None:
@@ -189,14 +206,14 @@ def _check_outbound_url(url: str, *, field_name: str, resolve_dns: bool = False)
     host = (parts.hostname or '').strip().lower().rstrip('.')
     if not host:
         raise ValueError(f'{field_name} must include a valid host')
-    port = parts.port or (443 if parts.scheme == 'https' else 80)
-    my_port = panel_port()
+    port = parts.port or _default_port_for_scheme(parts.scheme.lower())
+    blocked_ports = panel_ports()
 
     if host in _METADATA_HOSTS:
         raise ValueError(f'{field_name} must not target cloud metadata endpoints')
-    if host == 'localhost' and port == my_port:
+    if host == 'localhost' and port in blocked_ports:
         raise ValueError(
-            f'{field_name} must not target the local FuturesView panel port ({my_port})',
+            f'{field_name} must not target the local FuturesView panel port ({port})',
         )
 
     try:
@@ -207,7 +224,7 @@ def _check_outbound_url(url: str, *, field_name: str, resolve_dns: bool = False)
         is_literal_ip = True
 
     if is_literal_ip:
-        _check_ip_allowed(host, port, my_port, field_name=field_name)
+        _check_ip_allowed(host, port, blocked_ports, field_name=field_name)
         return
 
     if resolve_dns:
@@ -219,7 +236,7 @@ def _check_outbound_url(url: str, *, field_name: str, resolve_dns: bool = False)
             ip_str = sockaddr[0]
             if '%' in ip_str:
                 ip_str = ip_str.split('%', 1)[0]
-            _check_ip_allowed(ip_str, port, my_port, field_name=field_name)
+            _check_ip_allowed(ip_str, port, blocked_ports, field_name=field_name)
 
 
 def _validate_http_url(
@@ -246,14 +263,77 @@ def _validate_proxy_url(raw: Optional[str], existing_proxy: str = '') -> str:
     if existing_proxy and proxy == _mask_proxy_url(existing_proxy):
         return existing_proxy
     parts = urlsplit(proxy)
-    if parts.scheme not in ('http', 'https', 'socks5', 'socks5h') or not parts.netloc:
+    if parts.scheme not in ('http', 'https', 'socks5', 'socks5h') or not parts.netloc or not parts.hostname:
         raise ValueError(
             'proxy must start with http://, https://, socks5://, or socks5h://',
         )
+    _check_outbound_url(proxy, field_name='proxy', resolve_dns=False)
     return proxy
 
 
-def _make_client(*, proxy: str = '', timeout: float = HTTP_TIMEOUT_SECONDS) -> httpx.Client:
+def _build_pinned_transport(*, field_name: str = 'url') -> Optional[httpx.BaseTransport]:
+    """Return an ``httpx.HTTPTransport`` that validates DNS right before connect,
+    pinning the validated IP to eliminate DNS-rebinding TOCTOU while keeping
+    original hostname SNI and TLS certificate verification intact."""
+    try:
+        import httpcore
+    except ImportError:
+        return None
+
+    base_cls = getattr(httpcore, 'SyncBackend', None)
+    if base_cls is None:
+        return None
+
+    class _PinnedSyncBackend(base_cls):
+        def connect_tcp(self, host: str, port: int, *args, **kwargs):
+            clean = (host or '').strip().lower().rstrip('.')
+            blocked_ports = panel_ports()
+            if clean in _METADATA_HOSTS:
+                raise ValueError(f'{field_name} must not target cloud metadata endpoints')
+            if clean == 'localhost' and port in blocked_ports:
+                raise ValueError(
+                    f'{field_name} must not target the local FuturesView panel port ({port})',
+                )
+            try:
+                ipaddress.ip_address(clean)
+            except ValueError:
+                is_literal_ip = False
+            else:
+                is_literal_ip = True
+
+            if is_literal_ip:
+                _check_ip_allowed(clean, port, blocked_ports, field_name=field_name)
+                return super().connect_tcp(clean, port, *args, **kwargs)
+
+            infos = socket.getaddrinfo(clean, port, type=socket.SOCK_STREAM)
+            candidates: List[str] = []
+            for _fam, _kind, _proto, _canon, sockaddr in infos:
+                ip_str = sockaddr[0].split('%', 1)[0]
+                _check_ip_allowed(ip_str, port, blocked_ports, field_name=field_name)
+                if ip_str not in candidates:
+                    candidates.append(ip_str)
+            last_exc: Optional[Exception] = None
+            for ip_str in candidates:
+                try:
+                    return super().connect_tcp(ip_str, port, *args, **kwargs)
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+            if last_exc is not None:
+                raise last_exc
+            raise OSError(f'Failed to resolve {host!r}')
+
+    transport = httpx.HTTPTransport()
+    pool = getattr(transport, '_pool', None)
+    if pool is not None and hasattr(pool, '_network_backend'):
+        pool._network_backend = _PinnedSyncBackend()
+        return transport
+    transport.close()
+    return None
+
+
+def _make_client(
+    *, proxy: str = '', timeout: float = HTTP_TIMEOUT_SECONDS, field_name: str = 'url',
+) -> httpx.Client:
     kwargs: Dict[str, Any] = {
         'timeout': timeout,
         'follow_redirects': False,
@@ -262,6 +342,10 @@ def _make_client(*, proxy: str = '', timeout: float = HTTP_TIMEOUT_SECONDS) -> h
         kwargs['transport'] = _HTTP_TRANSPORT
     elif proxy:
         kwargs['proxy'] = proxy
+    else:
+        pinned = _build_pinned_transport(field_name=field_name)
+        if pinned is not None:
+            kwargs['transport'] = pinned
     try:
         return httpx.Client(**kwargs)
     except ImportError as exc:
@@ -951,6 +1035,8 @@ class TelegramProvider(NotificationProvider):
 
         try:
             _check_outbound_url(api_base, field_name='api_base', resolve_dns=(_HTTP_TRANSPORT is None))
+            if proxy:
+                _check_outbound_url(proxy, field_name='proxy', resolve_dns=(_HTTP_TRANSPORT is None))
         except ValueError as exc:
             return DeliveryResult(
                 channel_id=channel_id,
@@ -966,7 +1052,7 @@ class TelegramProvider(NotificationProvider):
 
         last_status: Optional[int] = None
         try:
-            with _make_client(proxy=proxy) as client:
+            with _make_client(proxy=proxy, field_name='api_base') as client:
                 for chunk in chunks:
                     payload: Dict[str, Any] = {
                         'chat_id': chat_id,
@@ -1189,6 +1275,8 @@ class WebhookProvider(NotificationProvider):
 
         try:
             _check_outbound_url(url, field_name='url', resolve_dns=(_HTTP_TRANSPORT is None))
+            if proxy:
+                _check_outbound_url(proxy, field_name='proxy', resolve_dns=(_HTTP_TRANSPORT is None))
         except ValueError as exc:
             return DeliveryResult(
                 channel_id=channel_id,
