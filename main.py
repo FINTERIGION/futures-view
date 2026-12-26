@@ -80,7 +80,12 @@ def _load_strategy(spec: str) -> type:
 def cmd_data(args) -> None:
     from datafeed.data_update import run_updates
 
-    run_updates(args.symbols, force=args.force, rebuild_only=args.rebuild_only)
+    run_updates(
+        args.symbols,
+        force=args.force,
+        rebuild_only=args.rebuild_only,
+        verify=args.verify,
+    )
 
 
 # ---------------------------------------------------------------------

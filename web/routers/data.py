@@ -7,10 +7,13 @@ from __future__ import annotations
 import logging
 import threading
 
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+
+from fastapi import APIRouter, HTTPException, Query
 
 from datafeed.data_update import DataUpdate
 from datafeed.products import list_products, normalize_symbol, require_products
+from datafeed.validation import validate_dataset
 
 from web.barscache import cache as bars_cache
 from web.data_status import coverage_for
@@ -35,6 +38,19 @@ _inflight_lock = threading.Condition()
 @router.get('/coverage')
 def coverage():
     return jsonable([coverage_for(code) for code in list_products()])
+
+
+@router.get('/validate')
+def validate_data(symbols: Optional[str] = Query(default=None)):
+    target = None
+    if symbols:
+        raw = [s.strip() for s in symbols.split(',') if s.strip()]
+        if raw:
+            try:
+                target = require_products(raw)
+            except (KeyError, ValueError) as e:
+                raise HTTPException(status_code=422, detail=str(e)) from e
+    return jsonable(validate_dataset(target))
 
 
 @router.post('/update')

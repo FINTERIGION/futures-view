@@ -83,7 +83,16 @@ _REFETCH_TAIL_DAYS = 3
 
 
 class NoDataForDate(Exception):
-    """The exchange has no bars for this calendar day (weekend or holiday)."""
+    """The exchange has no bars for this calendar day (weekend or holiday).
+
+    ``ambiguous=True`` marks HTTP-200 empty/summary-only responses (such as
+    DCE's ``dayQuotes`` or SHFE's empty ``o_curinstrument``) that are harder
+    to distinguish from transient upstream glitches than a plain 404.
+    """
+
+    def __init__(self, message: str = '', *, ambiguous: bool = False) -> None:
+        super().__init__(message)
+        self.ambiguous = bool(ambiguous)
 
 
 class UnsettledDataForDate(Exception):
@@ -184,8 +193,9 @@ _CZCE_MIN_BYTES = 64
 
 
 def _http_download(url: str, dest: str, headers: dict = None) -> None:
-    """Fetch ``url`` into ``dest`` atomically."""
+    """Fetch ``url`` into ``dest`` atomically after validating CZCE text format."""
     payload = _http_bytes(url, headers, min_bytes=_CZCE_MIN_BYTES)
+    _validate_czce_bytes(payload, url)
     with _atomic_path(dest) as tmp_path:
         with open(tmp_path, 'wb') as fh:
             fh.write(payload)
@@ -288,6 +298,9 @@ class ExchangeSource:
         self.cache_dir = cache_dir
         self.dir = os.path.join(cache_dir, self.exchange)
         self.start_year = int(meta['start_year'])
+        # Optional data directory injected by DataUpdate so daily sources can
+        # cross-check peer-exchange weighted CSVs when validating ``no_data``.
+        self.data_dir: Optional[str] = None
         # Keys (years / dates) this exchange refused to hand over on the last
         # sync. A download failure is survivable -- the stale cache is still
         # usable and the next run retries -- but it must not pass for success:
@@ -373,6 +386,44 @@ def _normalize_columns(columns, header_map: dict = None) -> list:
     return mapped
 
 
+def _validate_czce_bytes(payload: bytes, label: str) -> None:
+    """Verify ``payload`` is a pipe-delimited CZCE table with a header and >=1 row.
+
+    Prevents HTTP 200 HTML maintenance/WAF pages or truncated files from
+    overwriting a healthy cached year file.
+    """
+    if not payload or not payload.strip():
+        raise ValueError(f'Empty CZCE payload from {label}')
+    text = payload.decode(_detect_encoding(payload), errors='replace')
+    lines = text.splitlines()
+    header_idx = next(
+        (i for i, line in enumerate(lines[:12]) if '交易日期' in line and '|' in line),
+        None,
+    )
+    if header_idx is None:
+        raise ValueError(f'No CZCE header found in {label}')
+    has_row = any(
+        len([p for p in line.strip().rstrip('|').split('|') if p.strip()]) >= 2
+        for line in lines[header_idx + 1:]
+        if line.strip()
+    )
+    if not has_row:
+        raise ValueError(f'No CZCE data rows found in {label}')
+
+
+def _is_valid_czce_file(path: str) -> bool:
+    """Fast check that a cached CZCE year file starts with a valid header + row."""
+    try:
+        if not os.path.exists(path) or os.path.getsize(path) <= _CZCE_MIN_BYTES:
+            return False
+        with open(path, 'rb') as fh:
+            head = fh.read(8192)
+        _validate_czce_bytes(head, path)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def _read_czce_history(path: str) -> pd.DataFrame:
     with open(path, 'rb') as fh:
         raw = fh.read()
@@ -446,8 +497,7 @@ class _CzceSource(ExchangeSource):
             if (
                 not force
                 and not is_current
-                and os.path.exists(path)
-                and os.path.getsize(path) > 64
+                and _is_valid_czce_file(path)
                 and datetime.fromtimestamp(os.path.getmtime(path)).year > year
             ):
                 logger.info('%s%d cache hit, skip download.', self.symbol, year)
@@ -480,8 +530,15 @@ class _CzceSource(ExchangeSource):
         return refreshed
 
     def fingerprint(self) -> Optional[str]:
-        path = self.cache_path(self.year)
-        return _file_sha256(path) if os.path.exists(path) else None
+        digest = hashlib.sha256()
+        found = False
+        for year in self.years():
+            path = self.cache_path(year)
+            if not os.path.exists(path):
+                continue
+            found = True
+            digest.update(f'{year}:{_file_sha256(path)}\n'.encode('utf-8'))
+        return digest.hexdigest() if found else None
 
     def load_bars(self) -> pd.DataFrame:
         frames = []
@@ -509,6 +566,82 @@ class _CzceSource(ExchangeSource):
 
 _CALENDAR_LOCKS: Dict[str, threading.Lock] = {}
 _CALENDAR_LOCKS_GUARD = threading.Lock()
+_DAILY_CACHE_SPECS = (
+    ('SHFE', re.compile(r'^kx(\d{8})\.json\.gz$')),
+    ('DCE', re.compile(r'^dayQuotes(\d{8})\.json\.gz$')),
+)
+_ISO_DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
+_MIN_GZIP_BYTES = 20
+
+
+def peer_trading_dates(
+    cache_dir: str,
+    *,
+    exclude_exchange: str = '',
+    data_dir: Optional[str] = None,
+) -> set[str]:
+    """Collect confirmed trading dates from sibling exchanges on disk.
+
+    All four Chinese commodity futures venues (SHFE, DCE, CZCE, GFEX) follow
+    the exact same CSRC national holiday calendar. Consulting sibling venues
+    lets a daily source reject transient empty responses on real trading days
+    and automatically heal previously poisoned ``_calendar.json`` entries.
+    """
+    excluded = str(exclude_exchange or '').upper()
+    dates: set[str] = set()
+
+    if cache_dir and os.path.isdir(cache_dir):
+        for exch, pattern in _DAILY_CACHE_SPECS:
+            if exch == excluded:
+                continue
+            exch_dir = os.path.join(cache_dir, exch)
+            if not os.path.isdir(exch_dir):
+                continue
+            try:
+                names = os.listdir(exch_dir)
+            except OSError:
+                continue
+            for name in names:
+                match = pattern.match(name)
+                if not match:
+                    continue
+                full = os.path.join(exch_dir, name)
+                try:
+                    if os.path.getsize(full) < _MIN_GZIP_BYTES:
+                        continue
+                except OSError:
+                    continue
+                raw = match.group(1)
+                dates.add(f'{raw[:4]}-{raw[4:6]}-{raw[6:8]}')
+
+    if data_dir and os.path.isdir(data_dir):
+        try:
+            from .products import PRODUCTS
+        except ImportError:
+            PRODUCTS = {}
+        try:
+            entries = os.listdir(data_dir)
+        except OSError:
+            entries = []
+        for name in entries:
+            if not name.endswith('_weighted.csv'):
+                continue
+            sym = name[:-len('_weighted.csv')].upper()
+            meta = PRODUCTS.get(sym)
+            if not meta or str(meta.get('exchange') or '').upper() == excluded:
+                continue
+            full = os.path.join(data_dir, name)
+            try:
+                with open(full, encoding='utf-8') as fh:
+                    next(fh, None)  # skip header
+                    for line in fh:
+                        head = line.split(',', 1)[0].strip()
+                        if _ISO_DATE_RE.match(head):
+                            dates.add(head)
+            except OSError:
+                continue
+
+    return dates
 
 
 def _calendar_lock(path: str) -> threading.Lock:
@@ -623,6 +756,18 @@ class _DailyFileSource(ExchangeSource):
 
     # -- ExchangeSource ----------------------------------------------------
 
+    def _has_cached_day(self, day: date) -> bool:
+        path = self.cache_path(day)
+        try:
+            return os.path.getsize(path) >= _MIN_GZIP_BYTES
+        except OSError:
+            return False
+
+    def _confirm_retry_delay(self) -> float:
+        if self._throttle <= 0:
+            return 0.0
+        return min(max(self._throttle, 0.5), 2.0)
+
     def sync(self, force: bool = False) -> List[str]:
         os.makedirs(self.dir, exist_ok=True)
         self.failures = []
@@ -631,6 +776,11 @@ class _DailyFileSource(ExchangeSource):
         no_data = set(state.get('no_data') or ())
         added_no_data: set = set()
         discarded_no_data: set = set()
+        peer_dates = peer_trading_dates(
+            self.cache_dir,
+            exclude_exchange=self.exchange,
+            data_dir=self.data_dir,
+        )
 
         today = date.today()
         tail_start = today - timedelta(days=_REFETCH_TAIL_DAYS)
@@ -645,24 +795,82 @@ class _DailyFileSource(ExchangeSource):
                     continue
                 key = day.isoformat()
                 settled = day < tail_start
+                is_peer_trading_day = key in peer_dates
                 if not force and settled:
-                    if key in no_data or os.path.exists(self.cache_path(day)):
+                    if self._has_cached_day(day):
                         day += timedelta(days=1)
                         continue
+                    if key in no_data:
+                        if is_peer_trading_day:
+                            logger.warning(
+                                '%s %s was marked no_data in _calendar.json but peer '
+                                'exchanges traded on this date; re-fetching to heal cache.',
+                                self.exchange, key,
+                            )
+                            no_data.discard(key)
+                            discarded_no_data.add(key)
+                            added_no_data.discard(key)
+                        else:
+                            day += timedelta(days=1)
+                            continue
                 try:
                     payload = self._fetch_day(day)
-                except NoDataForDate:
-                    # Only permanently mark days past the refetch tail as holidays.
-                    # Unsettled recent days (e.g. today before post-close publication)
-                    # must NOT enter ``no_data`` or they would be skipped forever once
-                    # the tail window moves past them.
-                    if settled:
-                        no_data.add(key)
-                        added_no_data.add(key)
-                        discarded_no_data.discard(key)
-                    time.sleep(self._throttle)
-                    day += timedelta(days=1)
-                    continue
+                except NoDataForDate as exc:
+                    # Confirm ambiguous HTTP-200 empty responses (or any empty answer
+                    # on a peer-confirmed trading day) with one short retry before
+                    # trusting it, so a transient upstream hiccup cannot permanently
+                    # poison ``_calendar.json``.
+                    recovered = None
+                    if settled and (is_peer_trading_day or exc.ambiguous):
+                        delay = self._confirm_retry_delay()
+                        if delay > 0:
+                            time.sleep(delay)
+                        try:
+                            recovered = self._fetch_day(day)
+                        except NoDataForDate:
+                            recovered = None
+                        except UnsettledDataForDate:
+                            self.failures.append(key)
+                            logger.warning(
+                                '%s %s returned unsettled data on retry; skipped.',
+                                self.exchange, key,
+                            )
+                            time.sleep(self._throttle)
+                            day += timedelta(days=1)
+                            continue
+                        except Exception as retry_exc:  # noqa: BLE001 -- retry next run
+                            self.failures.append(key)
+                            logger.warning(
+                                '%s %s confirmation retry failed (%s); left for the next run.',
+                                self.exchange, key, retry_exc,
+                            )
+                            time.sleep(self._throttle)
+                            day += timedelta(days=1)
+                            continue
+
+                    if recovered is not None:
+                        payload = recovered
+                    else:
+                        # Only permanently mark days past the refetch tail as holidays,
+                        # and NEVER blacklist a date that peer exchanges confirmed as a
+                        # real trading day.
+                        if settled and is_peer_trading_day:
+                            self.failures.append(key)
+                            no_data.discard(key)
+                            discarded_no_data.add(key)
+                            added_no_data.discard(key)
+                            logger.warning(
+                                '%s %s returned no data despite peer exchanges trading '
+                                'on this date; left for retry instead of caching as holiday.',
+                                self.exchange, key,
+                            )
+                        elif settled:
+                            no_data.add(key)
+                            added_no_data.add(key)
+                            discarded_no_data.discard(key)
+                        time.sleep(self._throttle)
+                        day += timedelta(days=1)
+                        continue
                 except UnsettledDataForDate:
                     # Intraday / pre-close payload (contracts listed, no closing
                     # prices yet): never cache it and never mark it as a holiday
@@ -788,7 +996,7 @@ class _ShfeSource(_DailyFileSource):
         body = json.loads(payload.decode('utf-8'))
         instruments = body.get('o_curinstrument') or []
         if not instruments:
-            raise NoDataForDate(day.isoformat())
+            raise NoDataForDate(day.isoformat(), ambiguous=True)
         # During the night session or before day-session close, SHFE serves a
         # populated ``o_curinstrument`` list whose ``CLOSEPRICE`` and
         # ``SETTLEMENTPRICE`` fields are all empty strings. Caching that would
@@ -1011,7 +1219,7 @@ class _DceSource(_DailyFileSource):
             if _DCE_ANY_CONTRACT.match(str(row.get('contractId') or '').strip())
         ]
         if not contract_rows:
-            raise NoDataForDate(day.isoformat())
+            raise NoDataForDate(day.isoformat(), ambiguous=True)
         if not any(_has_positive_number(row.get('close')) for row in contract_rows):
             raise UnsettledDataForDate(day.isoformat())
         return json.dumps(body, ensure_ascii=False).encode('utf-8')

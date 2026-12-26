@@ -1159,3 +1159,145 @@ def test_gfex_end_to_end_data_update_builds_raw_and_weighted_csvs(tmp_path, monk
     assert calls['load'] == 0
 
 
+# --------------------------------------------------------------------------
+# Cross-exchange calendar protection, confirmation retries & CZCE validation
+# --------------------------------------------------------------------------
+
+def test_daily_sync_auto_heals_poisoned_no_data_using_peer_exchange_cache(tmp_path):
+    """A date falsely saved in DCE's ``no_data`` must be re-fetched and healed
+    automatically when SHFE already has a cached trading day for that date."""
+    traded, poisoned_day = _early_weekdays(2)
+
+    # Peer exchange (SHFE) has a valid cached bar on poisoned_day
+    shfe_dir = tmp_path / 'SHFE'
+    shfe_dir.mkdir(parents=True, exist_ok=True)
+    with gzip.open(shfe_dir / f'kx{poisoned_day:%Y%m%d}.json.gz', 'wb') as fh:
+        fh.write(b'{"o_curinstrument": [{"PRODUCTID": "rb_f"}]}')
+
+    # Pre-seed FAKE's _calendar.json with poisoned_day blacklisted in no_data
+    src = _fake(tmp_path, available=[traded.isoformat(), poisoned_day.isoformat()])
+    os.makedirs(src.dir, exist_ok=True)
+    src._write_calendar({'no_data': [poisoned_day.isoformat()], 'last_checked': TODAY.isoformat()})
+
+    refreshed = src.sync()
+    assert poisoned_day.isoformat() in refreshed
+    assert poisoned_day.isoformat() not in src._read_calendar()['no_data']
+    assert os.path.exists(src.cache_path(poisoned_day))
+
+
+def test_daily_sync_never_blacklists_peer_confirmed_trading_day_on_empty_response(tmp_path):
+    """If an exchange still returns NoDataForDate on a peer-confirmed trading
+    day after confirmation retry, record a failure instead of blacklisting it."""
+    traded, glitch_day = _early_weekdays(2)
+
+    shfe_dir = tmp_path / 'SHFE'
+    shfe_dir.mkdir(parents=True, exist_ok=True)
+    with gzip.open(shfe_dir / f'kx{glitch_day:%Y%m%d}.json.gz', 'wb') as fh:
+        fh.write(b'{"o_curinstrument": [{"PRODUCTID": "rb_f"}]}')
+
+    src = _fake(tmp_path, available=[traded.isoformat()])
+    src.sync()
+
+    assert glitch_day.isoformat() in src.failures
+    assert glitch_day.isoformat() not in src._read_calendar()['no_data']
+    # Initial attempt + 1 confirmation retry on the peer-confirmed day
+    assert src.requested.count(glitch_day.isoformat()) == 2
+
+
+def test_ambiguous_empty_response_recovers_on_confirmation_retry(tmp_path):
+    """DCE / SHFE HTTP-200 empty responses are retried once before blacklisting."""
+    flaky_day = _early_weekdays(1)[0]
+    attempts = {'n': 0}
+
+    class _AmbiguousStub(_DailyFileSource):
+        exchange = 'DCE'
+        prefix = 'dayQuotes'
+        throttle = 0.0
+
+        def _fetch_day(self, day):
+            if day == flaky_day:
+                attempts['n'] += 1
+                if attempts['n'] == 1:
+                    raise NoDataForDate(day.isoformat(), ambiguous=True)
+                return b'{"success": true, "data": [{"contractId": "eg2605"}]}'
+            raise NoDataForDate(day.isoformat())
+
+        def _extract(self, payload, day):
+            return []
+
+    src = _AmbiguousStub(
+        symbol='EG',
+        meta={'exchange': 'DCE', 'start_year': TODAY.year},
+        cache_dir=str(tmp_path),
+    )
+    refreshed = src.sync()
+    assert attempts['n'] == 2
+    assert flaky_day.isoformat() in refreshed
+    assert flaky_day.isoformat() not in src._read_calendar()['no_data']
+
+
+def test_czce_rejects_html_error_page_and_preserves_existing_cache(tmp_path, monkeypatch):
+    """An HTTP 200 HTML error page (> 64 bytes) must not overwrite a good CZCE file."""
+    src = make_source(sources._CzceSource, 'SA', tmp_path)
+    src.year = src.start_year
+    path = src.cache_path(src.year)
+    good = (
+        '郑州商品交易所期货历史行情\n'
+        '交易日期|合约代码|昨结算|今开盘|最高价|最低价|今收盘|今结算|成交量(手)|持仓量\n'
+        '2026-01-05|SA605|1500|1510|1520|1490|1505|1506|10000|50000\n'
+    ).encode('utf-8')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as fh:
+        fh.write(good)
+
+    monkeypatch.setattr(
+        sources, '_http_bytes',
+        lambda *a, **k: b'<html><body><h1>503 Service Unavailable</h1></body></html>' * 3,
+    )
+    assert src.sync() == []
+    assert src.failures == [str(src.year)]
+    with open(path, 'rb') as fh:
+        assert fh.read() == good
+
+
+def test_czce_corrupt_past_year_cache_is_refreshed_and_fingerprint_tracks_all_years(tmp_path, monkeypatch):
+    src = make_source(sources._CzceSource, 'SA', tmp_path)
+    src.start_year = 2024
+    src.year = 2025
+    p2024 = src.cache_path(2024)
+    os.makedirs(os.path.dirname(p2024), exist_ok=True)
+
+    # Corrupt 2024 file even with mtime in 2025 -> must NOT be a cache hit
+    with open(p2024, 'wb') as fh:
+        fh.write(b'<html>corrupt html page longer than sixty-four bytes for test</html>')
+    ts_2025 = pd.Timestamp('2025-02-01').timestamp()
+    os.utime(p2024, (ts_2025, ts_2025))
+
+    valid_2024 = (
+        '交易日期|合约代码|今开盘|最高价|最低价|今收盘|今结算|成交量(手)|持仓量\n'
+        '2024-01-05|SA405|1500|1510|1490|1505|1506|10000|50000\n'
+    ).encode('utf-8')
+    valid_2025 = (
+        '交易日期|合约代码|今开盘|最高价|最低价|今收盘|今结算|成交量(手)|持仓量\n'
+        '2025-01-05|SA505|1500|1510|1490|1505|1506|10000|50000\n'
+    ).encode('utf-8')
+
+    fetched = []
+
+    def fake_bytes(url, headers=None, min_bytes=0):
+        fetched.append(url)
+        return valid_2024 if '2024' in url else valid_2025
+
+    monkeypatch.setattr(sources, '_http_bytes', fake_bytes)
+    refreshed = src.sync()
+    assert refreshed == ['2024', '2025']
+    assert src.failures == []
+
+    # Fingerprint must change if a past year changes even when current year is unchanged
+    fp_before = src.fingerprint()
+    with open(p2024, 'wb') as fh:
+        fh.write(valid_2024 + b'2024-01-08|SA405|1510|1520|1500|1515|1516|12000|51000\n')
+    assert src.fingerprint() != fp_before
+
+
+

@@ -25,6 +25,7 @@ import pandas as pd
 
 from .products import get_product, list_products, normalize_symbol, require_products
 from .sources import get_source
+from .validation import format_validation_report, validate_dataset
 
 logger = logging.getLogger(__name__)
 
@@ -136,6 +137,7 @@ class DataUpdate:
         self.weighted_path = os.path.join(self.data_dir, f'{self.category}_weighted.csv')
         self._meta_path = os.path.join(self.cache_dir, f'{self.category}.meta.json')
         self.source = get_source(self.category, meta, self.cache_dir)
+        self.source.data_dir = self.data_dir
         # Cache units the exchange would not hand over on the last ``update``.
         # Empty means the CSVs are as current as the venue is.
         self.stale_keys: list = []
@@ -237,14 +239,28 @@ class DataUpdate:
         return out
 
 
-def run_updates(symbols=None, *, force: bool = False, rebuild_only: bool = False) -> None:
+def run_updates(
+    symbols=None,
+    *,
+    force: bool = False,
+    rebuild_only: bool = False,
+    verify: bool = False,
+) -> None:
     """Refresh every symbol in ``symbols`` (default: every registered product).
 
     The one implementation behind both entry points -- ``main.py data`` and
     ``python -m datafeed.data_update`` -- so the partial-failure contract
-    below is stated once. Raises ``SystemExit`` if any product failed or came
-    back stale.
+    below is stated once. Raises ``SystemExit`` if any product failed, came
+    back stale, or failed cross-exchange calendar validation.
     """
+    if verify:
+        target = require_products(symbols) if symbols else None
+        report = validate_dataset(target, data_dir=DATA_DIR, cache_dir=CACHE_DIR)
+        print(format_validation_report(report))
+        if not report['ok']:
+            raise SystemExit(report['summary'])
+        return
+
     symbols = require_products(symbols or list_products())
     failed = []
     stale = []
@@ -273,6 +289,28 @@ def run_updates(symbols=None, *, force: bool = False, rebuild_only: bool = False
             'incomplete (stale, re-run to complete): '
             + ', '.join(f'{sym} ({n})' for sym, n in stale)
         )
+
+    # Cross-exchange calendar consistency check across the updated symbols so
+    # an exchange-wide missing trading day or poisoned ``_calendar.json`` never
+    # passes silently.
+    report = validate_dataset(
+        symbols, data_dir=DATA_DIR, cache_dir=CACHE_DIR, check_cache=False,
+    )
+    if report['poisoned_calendar']:
+        details = ', '.join(
+            f'{exch} ({", ".join(dts[:3])})'
+            for exch, dts in sorted(report['poisoned_calendar'].items())
+        )
+        logger.warning('Poisoned _calendar.json entries detected: %s', details)
+        problems.append(f'poisoned calendar: {details}')
+    if report['exchange_gaps']:
+        details = ', '.join(
+            f'{exch} ({len(dts)} missing: {", ".join(dts[:3])})'
+            for exch, dts in sorted(report['exchange_gaps'].items())
+        )
+        logger.warning('Cross-exchange calendar gaps detected: %s', details)
+        problems.append(f'calendar gaps: {details}')
+
     if problems:
         raise SystemExit('Data update ' + '; '.join(problems))
 
@@ -302,6 +340,12 @@ def add_cli_args(parser) -> None:
         action='store_true',
         help='Rebuild CSVs from local cache without downloading',
     )
+    mode.add_argument(
+        '--verify',
+        action='store_true',
+        help='Validate on-disk CSVs and exchange caches (cross-exchange calendar '
+             'gaps, poisoned _calendar.json entries, OHLC invariants) without downloading',
+    )
 
 
 def main(argv=None) -> None:
@@ -311,7 +355,12 @@ def main(argv=None) -> None:
     add_cli_args(parser)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format='%(message)s')
-    run_updates(args.symbols, force=args.force, rebuild_only=args.rebuild_only)
+    run_updates(
+        args.symbols,
+        force=args.force,
+        rebuild_only=args.rebuild_only,
+        verify=args.verify,
+    )
 
 
 if __name__ == '__main__':
