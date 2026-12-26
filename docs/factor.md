@@ -43,7 +43,7 @@ class MyFactor(Factor):
 - `ctx.panel_weighted(field)`: cached read-only `(n_symbols, n_bars)` weighted series (`open`..`volume`, `oi`, `session`)
 - `ctx.tradable_mask()`: boolean `(n_symbols, n_bars)` mask matching `ProductPanel.can_trade`
 - `ctx.factor(key, **overrides)`: cached evaluation of another registered factor with cycle detection
-- `core.factor_ops`: `ts_returns`, `ts_sma`, `ts_ema`, `ts_std`, `ts_ewma_vol`, `ts_zscore`, `ts_rank_pct`, `ts_skew`, `ts_forecast_scale`, `cs_winsorize`, `cs_rank`, `cs_zscore`, `cs_demean`, `preprocess_factor`
+- `core.factor_ops`: `ts_returns`, `ts_sma`, `ts_ema`, `ts_std`, `ts_ewma_vol`, `ts_zscore`, `ts_rank_pct`, `ts_skew`, `ts_ir`, `ts_resid`, `ts_forecast_scale`, `op_tanh`, `cs_winsorize`, `cs_rank`, `cs_zscore`, `cs_demean`, `preprocess_factor`
 
 ## Evaluation Methodology (`core.factor_eval`)
 
@@ -89,9 +89,9 @@ python main.py mine \
 
 ## Factor Mining (`core.factor_expr` & `core.factor_mine`)
 
-- **Strongly-Typed Expression Engine (`core.factor_expr`)**: Safe recursive-descent parser (no `eval`) over strictly causal `(n_symbols, n_bars)` panels with static `panel` / `window` / `scalar` typing, futures-native primitives (`open..close`, `ret1`, `intraday_ret`, `hl_range`, `close_pos`, `volume`, `oi`, `vol_chg`, `oi_chg`, `vol_oi_ratio`, `carry`, `basis_ret`), DAG common-subexpression memoization (CSE), rule-based bilingual explanations, and clean `factors/<key>.py` plugin code generation (optionally extracting window constants into tunable `params`/`space`).
+- **Strongly-Typed Expression Engine (`core.factor_expr`)**: Safe recursive-descent parser (no `eval`) over strictly causal `(n_symbols, n_bars)` panels with static `panel` / `window` / `scalar` typing, futures-native primitives (`open..close`, `ret1`, `intraday_ret`, `overnight_ret`, `vwap_wedge`, `hl_range`, `close_pos`, `volume`, `oi`, `vol_chg`, `oi_chg`, `vol_oi_ratio`, `amihud`, `carry`, `basis_ret`, `far_ret`), causal operators (`ts_ir`, `ts_resid`, `tanh`, etc.), DAG common-subexpression memoization (CSE), rule-based bilingual explanations, and clean `factors/<key>.py` plugin code generation (optionally extracting window constants into tunable `params`/`space`).
 - **Search Engines & Anti-Overfitting (`core.factor_mine`)**:
-  - Methods: `template` (curated 1st/2nd-order CTA templates), `gp` (pure-NumPy strongly-typed GP with warm-start seeds, bloat control, and structural/behavioral dedup), and `hybrid` (template warm-start GP).
+  - Methods: `template` (curated 1st/2nd-order CTA templates), `gp` (pure-NumPy strongly-typed GP with 2D price/quantity dimensional stationarity guards, minimum IC-coverage guards, warm-start seeds, bloat control, and structural/behavioral dedup), and `hybrid` (template warm-start GP).
   - Temporal splits: mandatory `Train / Embargo / Val / Embargo / OOS` (`embargo = horizon + 1`) or 3-fold expanding `walk_forward` + untouched OOS. Direction sign is frozen strictly on Train; pool selection runs strictly on Val; OOS is audited once with Benjamini-Hochberg FDR `q`-values and redundancy checks against `factors/`.
 
 ## HTTP API

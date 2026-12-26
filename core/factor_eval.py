@@ -21,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from core.factor_ops import (
+    cs_rank,
     cs_rank_1d,
     preprocess_factor,
     ts_ewma_vol,
@@ -286,20 +287,28 @@ def _safe_series(arr: np.ndarray) -> list[Optional[float]]:
     return [float(v) if math.isfinite(v) else None for v in arr]
 
 
-def _cs_rank_ic_series(mat: np.ndarray, fwd: np.ndarray, min_cs: int) -> np.ndarray:
-    n_bars = mat.shape[1]
-    out = np.full(n_bars, np.nan, dtype='float64')
-    for t in range(n_bars):
-        out[t] = spearman_1d(mat[:, t], fwd[:, t], min_obs=min_cs)
-    return out
-
-
 def _cs_pearson_ic_series(mat: np.ndarray, fwd: np.ndarray, min_cs: int) -> np.ndarray:
-    n_bars = mat.shape[1]
-    out = np.full(n_bars, np.nan, dtype='float64')
-    for t in range(n_bars):
-        out[t] = pearson_1d(mat[:, t], fwd[:, t], min_obs=min_cs)
-    return out
+    """Vectorized daily cross-sectional Pearson IC along axis=0."""
+    ok = np.isfinite(mat) & np.isfinite(fwd)
+    cnt = ok.sum(axis=0)
+    n = np.maximum(cnt.astype('float64'), 1.0)
+    ma = np.where(ok, mat, 0.0).sum(axis=0) / n
+    mb = np.where(ok, fwd, 0.0).sum(axis=0) / n
+    da = np.where(ok, mat - ma[None, :], 0.0)
+    db = np.where(ok, fwd - mb[None, :], 0.0)
+    denom = np.sqrt((da * da).sum(axis=0) * (db * db).sum(axis=0))
+    good = (cnt >= min_cs) & (denom > 1e-18)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        out = np.where(good, (da * db).sum(axis=0) / np.where(good, denom, 1.0), np.nan)
+    return np.clip(out, -1.0, 1.0)
+
+
+def _cs_rank_ic_series(mat: np.ndarray, fwd: np.ndarray, min_cs: int) -> np.ndarray:
+    """Vectorized daily cross-sectional Spearman RankIC along axis=0."""
+    ok = np.isfinite(mat) & np.isfinite(fwd)
+    ra = cs_rank(np.where(ok, mat, np.nan), center=False)
+    rb = cs_rank(np.where(ok, fwd, np.nan), center=False)
+    return _cs_pearson_ic_series(ra, rb, min_cs=min_cs)
 
 
 # ---------------------------------------------------------------------
@@ -629,18 +638,15 @@ def _pairwise_signal_corr(
     a: np.ndarray, b: np.ndarray, *, mode: Literal['cs', 'ts'], min_cs: int = 3,
 ) -> float:
     if mode == 'cs':
-        vals: list[float] = []
-        for t in range(a.shape[1]):
-            c = spearman_1d(a[:, t], b[:, t], min_obs=min_cs)
-            if math.isfinite(c):
-                vals.append(c)
-        return float(np.mean(vals)) if vals else math.nan
-    vals = []
-    for s in range(a.shape[0]):
-        c = spearman_1d(a[s], b[s], min_obs=10)
-        if math.isfinite(c):
-            vals.append(c)
-    return float(np.mean(vals)) if vals else math.nan
+        c = _cs_rank_ic_series(a, b, min_cs=min_cs)
+        ok = c[np.isfinite(c)]
+        return float(np.mean(ok)) if len(ok) else math.nan
+    ok_ab = np.isfinite(a) & np.isfinite(b)
+    ra = cs_rank(np.where(ok_ab, a, np.nan).T, center=False)
+    rb = cs_rank(np.where(ok_ab, b, np.nan).T, center=False)
+    c = _cs_pearson_ic_series(ra, rb, min_cs=10)
+    ok = c[np.isfinite(c)]
+    return float(np.mean(ok)) if len(ok) else math.nan
 
 
 def compute_correlation_matrix(

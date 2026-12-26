@@ -11,12 +11,19 @@ from core.factor_ops import (
     cs_winsorize,
     cs_zscore,
     preprocess_factor,
+    op_tanh,
+    ts_corr,
+    ts_cov,
+    ts_decay_linear,
     ts_ema,
     ts_ewma_vol,
     ts_forecast_scale,
+    ts_ir,
     ts_rank_pct,
+    ts_resid,
     ts_returns,
     ts_skew,
+    ts_slope,
     ts_sma,
     ts_std,
     ts_zscore,
@@ -145,3 +152,88 @@ def test_ts_forecast_scale_preserves_neutral_zero_zone_without_diluting_scale():
 
     # Strict causality still holds with sparse/neutral signals
     _assert_causal(lambda m: ts_forecast_scale(m, window=40, min_periods=10, cap=2.0), sig, cut=70)
+
+
+def test_ts_ir_ts_resid_and_op_tanh_causality_and_orthogonality():
+    rng = np.random.default_rng(2026)
+    x = rng.normal(0.0, 0.02, (4, 140))
+    # y has a persistent positive drift alpha=0.004 plus linear beta=1.8 * x + idiosyncratic noise
+    y = 0.004 + 1.8 * x + rng.normal(0.0, 0.005, (4, 140))
+    x[1, 30] = np.nan
+    y[1, 30] = np.nan
+
+    _assert_causal(lambda m: ts_ir(m, window=30, min_periods=10), y, cut=65)
+    _assert_causal(lambda m: ts_resid(m, x, window=40, min_periods=15), y, cut=65)
+    _assert_causal(op_tanh, y * 50.0, cut=65)
+
+    res = ts_resid(y, x, window=40, min_periods=15)
+    # Orthogonalized residual must preserve positive alpha drift (~0.004) while stripping x
+    valid_slice = res[0, 45:]
+    assert np.nanmean(valid_slice) == pytest.approx(0.004, abs=0.002)
+    # Scale invariance: scaling x by 100x must produce identical residual
+    res_scaled = ts_resid(y, x * 100.0, window=40, min_periods=15)
+    np.testing.assert_allclose(res, res_scaled, equal_nan=True, atol=1e-11)
+
+    th = op_tanh(np.array([[-100.0, 0.0, 100.0, np.nan]]))
+    assert th[0, 0] == pytest.approx(-1.0)
+    assert th[0, 1] == pytest.approx(0.0)
+    assert th[0, 2] == pytest.approx(1.0)
+    assert np.isnan(th[0, 3])
+
+
+def test_o_n_prefix_ops_match_naive_reference_with_nans_and_large_offsets():
+    rng = np.random.default_rng(314)
+    # Large price-like offset (1e6 + small noise) tests causal-anchor numerical stability.
+    a = 1e6 + rng.normal(0.0, 0.5, (3, 90))
+    b = -5e5 + 0.6 * (a - 1e6) + rng.normal(0.0, 0.4, (3, 90))
+    a[0, [5, 19, 44]] = np.nan
+    b[0, [5, 22, 44]] = np.nan
+    a[1, :8] = np.nan
+    b[1, :8] = np.nan
+
+    w = 20
+    req = 8
+    std_fast = ts_std(a, w, min_periods=req)
+    cov_fast = ts_cov(a, b, w, min_periods=req)
+    corr_fast = ts_corr(a, b, w, min_periods=req)
+    slope_fast = ts_slope(a, w, min_periods=req)
+    decay_fast = ts_decay_linear(a, w, min_periods=req)
+
+    # Naive exact reference over each window
+    for s in range(3):
+        for t in range(90):
+            lo = max(0, t - w + 1)
+            sa = a[s, lo:t + 1]
+            sb = b[s, lo:t + 1]
+            va = np.isfinite(sa)
+            if np.isfinite(a[s, t]) and va.sum() >= req:
+                assert std_fast[s, t] == pytest.approx(float(np.std(sa[va], ddof=1)), rel=1e-7, abs=1e-7)
+                idx = np.arange(len(sa), dtype='float64')[va]
+                xm, ym = idx.mean(), sa[va].mean()
+                ref_slope = float(np.dot(idx - xm, sa[va] - ym) / np.dot(idx - xm, idx - xm))
+                assert slope_fast[s, t] == pytest.approx(ref_slope, rel=1e-7, abs=1e-7)
+                wt = np.arange(1, len(sa) + 1, dtype='float64')[va]
+                ref_decay = float(np.dot(wt, sa[va]) / wt.sum())
+                assert decay_fast[s, t] == pytest.approx(ref_decay, rel=1e-9, abs=1e-7)
+            else:
+                assert np.isnan(std_fast[s, t])
+                assert np.isnan(slope_fast[s, t])
+                assert np.isnan(decay_fast[s, t])
+
+            vg = np.isfinite(sa) & np.isfinite(sb)
+            if np.isfinite(a[s, t]) and np.isfinite(b[s, t]) and vg.sum() >= req:
+                aa, bb = sa[vg], sb[vg]
+                ref_cov = float(np.cov(aa, bb, ddof=1)[0, 1])
+                ref_corr = float(np.corrcoef(aa, bb)[0, 1])
+                assert cov_fast[s, t] == pytest.approx(ref_cov, rel=1e-7, abs=1e-7)
+                assert corr_fast[s, t] == pytest.approx(ref_corr, rel=1e-7, abs=1e-7)
+            else:
+                assert np.isnan(cov_fast[s, t])
+                assert np.isnan(corr_fast[s, t])
+
+    # Strict causality under future perturbation
+    _assert_causal(lambda m: ts_std(m, w, min_periods=req), a, cut=45)
+    _assert_causal(lambda m: ts_cov(m, b, w, min_periods=req), a, cut=45)
+    _assert_causal(lambda m: ts_corr(m, b, w, min_periods=req), a, cut=45)
+    _assert_causal(lambda m: ts_slope(m, w, min_periods=req), a, cut=45)
+    _assert_causal(lambda m: ts_decay_linear(m, w, min_periods=req), a, cut=45)

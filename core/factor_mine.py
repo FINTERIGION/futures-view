@@ -77,11 +77,151 @@ _BUILTIN_SEED_EXPRS: Tuple[str, ...] = (
     'div(ts_returns(close, 20), ts_std(ret1, 20))',
     'ts_ema(carry, 5)',
     'ts_sma(basis_ret, 20)',
+    'ts_ir(basis_ret, 60)',
+    'ts_ema(ts_resid(vwap_wedge, ret1, 60), 60)',
+    '-ts_ema(ts_resid(overnight_ret, ret1, 60), 60)',
+    'ts_ir(far_ret, 120)',
     'mul(sign(ts_returns(close, 20)), ts_zscore(oi, 60))',
     '-ts_skew(ret1, 60)',
     'div(ts_ema(close, 10) - ts_ema(close, 40), ts_std(ret1, 20) * close)',
     'div(ts_std(ret1, 10), ts_std(ret1, 60))',
 )
+
+# Dimensional analysis: (price_power, quantity_power) for cross-product stationarity.
+# Valid mined factors must evaluate to dimension (0, 0) at the root so nominal
+# price levels (e.g. copper 75000 vs corn 2400) or raw contract OI scales never
+# masquerade as cross-sectional alpha or enter higher-order moment operators.
+_FEATURE_DIMS: Dict[str, Tuple[int, int]] = {
+    'open': (1, 0),
+    'high': (1, 0),
+    'low': (1, 0),
+    'close': (1, 0),
+    'settle': (1, 0),
+    'volume': (0, 1),
+    'oi': (0, 1),
+}
+_STATIONARIZING_UNARY_TS_OPS = frozenset({
+    'ts_returns',
+    'ts_zscore',
+    'ts_rank_pct',
+    'ts_argmax',
+    'ts_argmin',
+})
+_HOMOGENEOUS_LINEAR_OPS = frozenset({
+    'ts_sma',
+    'ts_ema',
+    'ts_decay_linear',
+    'ts_delay',
+    'ts_delta',
+    'ts_slope',
+    'ts_min',
+    'ts_max',
+    'ts_std',
+    'abs',
+    'neg',
+})
+
+
+def _infer_expr_dim(node: ExprNode) -> Optional[Tuple[int, int]]:
+    """Infer ``(price_dim, qty_dim)`` of ``node``, or ``None`` if dimensionally inconsistent."""
+    if isinstance(node, FeatureNode):
+        return _FEATURE_DIMS.get(node.name, (0, 0))
+    if isinstance(node, (WindowNode, ScalarNode)):
+        return (0, 0)
+    if isinstance(node, OpNode):
+        op = node.op
+        if op in _STATIONARIZING_UNARY_TS_OPS:
+            d0 = _infer_expr_dim(node.args[0])
+            return (0, 0) if d0 is not None else None
+        if op in _HOMOGENEOUS_LINEAR_OPS:
+            return _infer_expr_dim(node.args[0])
+        if op in ('add', 'sub'):
+            da = _infer_expr_dim(node.args[0])
+            db = _infer_expr_dim(node.args[1])
+            if da is None or db is None or da != db:
+                return None
+            return da
+        if op == 'mul':
+            da = _infer_expr_dim(node.args[0])
+            db = _infer_expr_dim(node.args[1])
+            if da is None or db is None:
+                return None
+            return (da[0] + db[0], da[1] + db[1])
+        if op == 'div':
+            da = _infer_expr_dim(node.args[0])
+            db = _infer_expr_dim(node.args[1])
+            if da is None or db is None:
+                return None
+            return (da[0] - db[0], da[1] - db[1])
+        if op in ('ts_ir', 'ts_skew', 'cs_rank', 'cs_zscore', 'cs_demean', 'sign', 'signed_log', 'tanh', 'signed_power'):
+            d0 = _infer_expr_dim(node.args[0])
+            return (0, 0) if d0 == (0, 0) else None
+        if op in ('ts_corr', 'ts_cov', 'ts_resid'):
+            da = _infer_expr_dim(node.args[0])
+            db = _infer_expr_dim(node.args[1])
+            if da != (0, 0) or db != (0, 0):
+                return None
+            return (0, 0)
+    return (0, 0)
+
+
+def _is_dimensionally_sound(node: ExprNode) -> bool:
+    """Return True iff ``node`` is internally consistent and root-dimensionless ``(0, 0)``."""
+    return _infer_expr_dim(node) == (0, 0)
+
+
+# Strictly positive base features suitable for logarithmic returns ``ts_returns(x, w)``.
+_POSITIVE_FEATURES = frozenset({
+    'open', 'high', 'low', 'close', 'settle',
+    'volume', 'oi', 'hl_range', 'vol_oi_ratio', 'amihud',
+})
+_POSITIVE_PRESERVING_OPS = frozenset({
+    'ts_sma', 'ts_ema', 'ts_decay_linear', 'ts_delay', 'ts_min', 'ts_max', 'abs', 'mul', 'div', 'add',
+})
+_IDEMPOTENT_UNARY_OPS = frozenset({
+    'abs', 'sign', 'neg', 'cs_rank', 'cs_zscore', 'cs_demean',
+})
+_NO_SELF_NEST_TS_OPS = frozenset({
+    'ts_sma', 'ts_ema', 'ts_zscore', 'ts_decay_linear', 'ts_rank_pct',
+})
+_NON_TRIVIAL_PAIR_OPS = frozenset({
+    'sub', 'div', 'ts_corr', 'ts_cov', 'ts_resid',
+})
+
+
+def _is_positive_domain(node: ExprNode) -> bool:
+    """Heuristic check whether ``node`` stays strictly non-negative/positive for ``ts_returns``."""
+    if isinstance(node, FeatureNode):
+        return node.name in _POSITIVE_FEATURES
+    if isinstance(node, OpNode):
+        if node.op == 'abs':
+            return True
+        if node.op in _POSITIVE_PRESERVING_OPS:
+            panel_args = [a for a in node.args if a.expr_type == 'panel']
+            return bool(panel_args) and all(_is_positive_domain(a) for a in panel_args)
+    return False
+
+
+def _is_structurally_clean(node: ExprNode, *, max_lookback: Optional[int] = None) -> bool:
+    """Reject trivial tautologies, redundant double-nesting bloat, invalid log domains, and excessive warmup."""
+    if max_lookback is not None and expr_stats(node)['max_lookback'] > max_lookback:
+        return False
+
+    def _check(n: ExprNode) -> bool:
+        if not isinstance(n, OpNode):
+            return True
+        op = n.op
+        if op == 'ts_returns' and not _is_positive_domain(n.args[0]):
+            return False
+        if op in _NON_TRIVIAL_PAIR_OPS and len(n.args) >= 2:
+            if canonical_expr(n.args[0]) == canonical_expr(n.args[1]):
+                return False
+        if (op in _IDEMPOTENT_UNARY_OPS or op in _NO_SELF_NEST_TS_OPS) and isinstance(n.args[0], OpNode):
+            if n.args[0].op == op:
+                return False
+        return all(_check(a) for a in n.args)
+
+    return _check(node)
 
 
 # ---------------------------------------------------------------------
@@ -330,6 +470,36 @@ def _pearson_axis0(a: np.ndarray, b: np.ndarray, min_obs: int) -> np.ndarray:
     return np.clip(corr, -1.0, 1.0)
 
 
+def _fast_cs_rank_ic_preranked(
+    a: np.ndarray,
+    ra: np.ndarray,
+    fin_a: np.ndarray,
+    b: np.ndarray,
+    rb: np.ndarray,
+    fin_b: np.ndarray,
+    min_cs: int,
+) -> np.ndarray:
+    """Bit-exact fast path for ``_fast_cs_rank_ic_series`` reusing precomputed column ranks.
+
+    On columns where ``fin_a[:, t] == fin_b[:, t]`` (typically >95% of bars),
+    ``ra[:, t]`` and ``rb[:, t]`` are already identical to joint-masked mid-ranks;
+    only mismatched warmup/dark columns are re-ranked on the fly.
+    """
+    n_cols = a.shape[1]
+    if n_cols == 0:
+        return np.empty(0, dtype='float64')
+    same_mask = np.all(fin_a == fin_b, axis=0)
+    if np.all(same_mask):
+        return _pearson_axis0(ra, rb, min_obs=min_cs)
+    out = np.full(n_cols, np.nan, dtype='float64')
+    if np.any(same_mask):
+        out[same_mask] = _pearson_axis0(ra[:, same_mask], rb[:, same_mask], min_obs=min_cs)
+    diff_idx = np.where(~same_mask)[0]
+    if len(diff_idx):
+        out[diff_idx] = _fast_cs_rank_ic_series(a[:, diff_idx], b[:, diff_idx], min_cs=min_cs)
+    return out
+
+
 def _fast_cs_rank_ic_series(sig: np.ndarray, fwd: np.ndarray, min_cs: int) -> np.ndarray:
     """Vectorized daily cross-sectional Spearman RankIC series."""
     ok = np.isfinite(sig) & np.isfinite(fwd)
@@ -360,10 +530,12 @@ def _fast_signal_corr(
     """Fast vectorized mean Spearman signal correlation between two panels."""
     if mode == 'cs':
         c = _fast_cs_rank_ic_series(a, b, min_cs=min_cs)
+        min_valid = min(max(5, a.shape[1] // 5), max(1, a.shape[1]))
     else:
         c = _fast_ts_rank_ics(a, b, min_obs=10)
+        min_valid = 1
     ok = c[np.isfinite(c)]
-    return float(np.mean(ok)) if len(ok) else math.nan
+    return float(np.mean(ok)) if len(ok) >= min_valid else math.nan
 
 
 def _bh_fdr(p_values: Sequence[Optional[float]], total_hypotheses: int) -> list[Optional[float]]:
@@ -413,11 +585,16 @@ class FastFitnessEvaluator:
         self.n_bars = self.ctx.n_bars
         self.bpy = _bars_per_year(market.dates)
         self.min_cs = max(2, min(4, self.n_syms))
+        first_tr_len = max(1, split.folds[0].train_end - split.folds[0].train_start)
+        max_cfg_win = max(config.windows) if config.windows else 60
+        self.max_lookback = max(max_cfg_win, min(260, int(first_tr_len * 0.65)))
         self.dates_str = [str(d) for d in market.dates]
         self.years_arr = np.array([pd.Timestamp(d).year for d in market.dates], dtype='int64')
 
         self.r_oo = compute_open_to_open_returns(market)
         self.fwd = compute_forward_returns(self.r_oo, config.horizon)
+        self._fwd_fin = np.isfinite(self.fwd)
+        self._fwd_rank, _ = _rank_axis0_mid(self.fwd) if config.mode == 'cs' else (self.fwd, np.zeros(self.n_bars, dtype='int64'))
         cc_ret = ts_returns(self.ctx.panel_adjusted('close'), 1, log=True)
         self.vol_mat = ts_ewma_vol(cc_ret, span=config.vol_window, annualize=False)
 
@@ -427,6 +604,7 @@ class FastFitnessEvaluator:
 
     def _load_library_signals(self) -> None:
         registry = discover_factors(errors={})
+        tr_s, tr_e = self.split.train_start, self.split.train_end
         for key, cls in sorted(registry.items()):
             if key == 'my_factor' or describe_errors(cls):
                 continue
@@ -437,11 +615,17 @@ class FastFitnessEvaluator:
                 sig = self._preprocess(raw)
                 if not np.any(np.isfinite(sig)):
                     continue
+                sig_tr = sig[:, tr_s:tr_e]
+                fin_tr = np.isfinite(sig_tr)
+                rank_tr = _rank_axis0_mid(sig_tr)[0] if self.config.mode == 'cs' else sig_tr
                 self.library_signals.append({
                     'key': key,
                     'label': getattr(cls, 'label', '') or key.replace('_', ' ').upper(),
                     'category': getattr(cls, 'category', 'custom'),
                     'signal': sig,
+                    'sig_tr': sig_tr,
+                    'fin_tr': fin_tr,
+                    'rank_tr': rank_tr,
                 })
             except Exception as exc:  # noqa: BLE001
                 logger.debug('Mining library baseline skipped %s: %s', key, exc)
@@ -543,6 +727,7 @@ class FastFitnessEvaluator:
         end: int,
         *,
         full_curve: bool = False,
+        precomputed_ic: Optional[np.ndarray] = None,
     ) -> dict[str, Any]:
         """Compute CS or TS factor metrics strictly on slice ``[start, end)``."""
         sub_sig = sig[:, start:end]
@@ -550,14 +735,30 @@ class FastFitnessEvaluator:
         sub_vol = self.vol_mat[:, start:end]
         lag = max(1, int(self.config.horizon) - 1)
 
+        seg_len = max(1, end - start)
+        avail_fwd = max(2, seg_len - int(self.config.horizon) - 1)
+        min_ic_bars = min(max(8, seg_len // 4), avail_fwd)
+
         if self.config.mode == 'cs':
-            ic_series = _fast_cs_rank_ic_series(sub_sig, sub_fwd, min_cs=self.min_cs)
+            if precomputed_ic is not None:
+                ic_series = precomputed_ic[start:end]
+            else:
+                sub_fin = np.isfinite(sub_sig)
+                sub_rank, _ = _rank_axis0_mid(sub_sig)
+                ic_series = _fast_cs_rank_ic_preranked(
+                    sub_sig, sub_rank, sub_fin,
+                    sub_fwd, self._fwd_rank[:, start:end], self._fwd_fin[:, start:end],
+                    min_cs=self.min_cs,
+                )
             ok = ic_series[np.isfinite(ic_series)]
-            ic_mean = float(np.mean(ok)) if len(ok) else math.nan
-            ic_std = float(np.std(ok, ddof=1)) if len(ok) > 1 else math.nan
-            icir = (ic_mean / ic_std) if (math.isfinite(ic_std) and ic_std > 1e-12) else math.nan
-            nw_t = newey_west_tstat(ic_series, max_lag=lag)
-            win_rate = float(np.mean(ok > 0.0) * 100.0) if len(ok) else math.nan
+            if len(ok) >= min_ic_bars:
+                ic_mean = float(np.mean(ok))
+                ic_std = float(np.std(ok, ddof=1)) if len(ok) > 1 else math.nan
+                icir = (ic_mean / ic_std) if (math.isfinite(ic_std) and ic_std > 1e-12) else math.nan
+                nw_t = newey_west_tstat(ic_series, max_lag=lag)
+                win_rate = float(np.mean(ok > 0.0) * 100.0)
+            else:
+                ic_mean = ic_std = icir = nw_t = win_rate = math.nan
             coverage_pct = float(np.mean(np.isfinite(sub_sig))) * 100.0
         else:
             sym_ics = _fast_ts_rank_ics(sub_sig, sub_fwd, min_obs=12)
@@ -579,9 +780,12 @@ class FastFitnessEvaluator:
                 np.nan,
             )
             ok_e = edge_daily[np.isfinite(edge_daily)]
-            e_std = float(np.std(ok_e, ddof=1)) if len(ok_e) > 1 else math.nan
-            icir = (float(np.mean(ok_e)) / e_std) if (len(ok_e) > 1 and e_std > 1e-12) else math.nan
-            nw_t = newey_west_tstat(edge_daily, max_lag=lag)
+            if len(ok_e) >= min_ic_bars:
+                e_std = float(np.std(ok_e, ddof=1)) if len(ok_e) > 1 else math.nan
+                icir = (float(np.mean(ok_e)) / e_std) if (len(ok_e) > 1 and e_std > 1e-12) else math.nan
+                nw_t = newey_west_tstat(edge_daily, max_lag=lag)
+            else:
+                icir = nw_t = math.nan
             coverage_pct = float(np.mean(np.isfinite(sub_sig))) * 100.0
 
         gross_ret, net_ret, ann_to = self._simulate_slice_returns(sig, start, end)
@@ -610,13 +814,16 @@ class FastFitnessEvaluator:
         pool_signals: Sequence[np.ndarray] = (),
     ) -> Optional[dict[str, Any]]:
         """Evaluate ``node`` strictly on Train & Val (never OOS) for search ranking."""
+        if not _is_dimensionally_sound(node) or not _is_structurally_clean(node, max_lookback=self.max_lookback):
+            return None
         try:
             raw = self.eval_ctx.evaluate(node)
         except Exception:  # noqa: BLE001
             return None
 
-        # Reject near-empty or constant panels early
-        tr_slice = raw[:, self.split.train_start:self.split.train_end]
+        # Reject near-empty or constant panels early using Fold 1 Train (strictly pre-Val)
+        first_f = self.split.folds[0]
+        tr_slice = raw[:, first_f.train_start:first_f.train_end]
         tr_ok = tr_slice[np.isfinite(tr_slice)]
         if len(tr_ok) < max(30, int(tr_slice.size * 0.15)):
             return None
@@ -625,48 +832,100 @@ class FastFitnessEvaluator:
 
         sig_pos = self._preprocess(raw)
 
-        # Freeze direction strictly on Train (first fold / primary train segment)
-        tr_m_pos = self.segment_metrics(sig_pos, self.split.train_start, self.split.train_end)
+        # In CS mode, precompute daily RankIC once over [0, val_end) so multi-fold slicing
+        # avoids repeating cross-sectional mergesorts across overlapping expanding folds.
+        ic_in_pos: Optional[np.ndarray] = None
+        if self.config.mode == 'cs':
+            va_end = self.split.val_end
+            sub_in = sig_pos[:, :va_end]
+            sub_in_fin = np.isfinite(sub_in)
+            sub_in_rank, _ = _rank_axis0_mid(sub_in)
+            ic_in_pos = _fast_cs_rank_ic_preranked(
+                sub_in, sub_in_rank, sub_in_fin,
+                self.fwd[:, :va_end], self._fwd_rank[:, :va_end], self._fwd_fin[:, :va_end],
+                min_cs=self.min_cs,
+            )
+
+        # Freeze direction strictly on Fold 1 Train (strictly separated from Fold 1 Val by embargo)
+        tr_m_pos = self.segment_metrics(
+            sig_pos, first_f.train_start, first_f.train_end, precomputed_ic=ic_in_pos,
+        )
         tr_ic = tr_m_pos['rank_ic_mean']
-        if tr_ic is None or abs(tr_ic) < 1e-6:
+        if tr_ic is None or abs(tr_ic) < 1e-6 or tr_m_pos['rank_icir'] is None:
             return None
         direction = 1 if tr_ic >= 0.0 else -1
         sig = sig_pos if direction == 1 else -sig_pos
+        ic_in = (ic_in_pos if direction == 1 else -ic_in_pos) if ic_in_pos is not None else None
 
         # Compute Train & Val metrics (averaged across Walk-Forward folds if enabled)
         if self.split.split_mode == 'walk_forward' and len(self.split.folds) > 1:
-            tr_folds = [self.segment_metrics(sig, f.train_start, f.train_end) for f in self.split.folds]
-            va_folds = [self.segment_metrics(sig, f.val_start, f.val_end) for f in self.split.folds]
+            tr_folds = [
+                self.segment_metrics(sig, f.train_start, f.train_end, precomputed_ic=ic_in)
+                for f in self.split.folds
+            ]
+            va_folds = [
+                self.segment_metrics(sig, f.val_start, f.val_end, precomputed_ic=ic_in)
+                for f in self.split.folds
+            ]
+            if any(f['rank_icir'] is None for f in tr_folds) or any(f['rank_icir'] is None for f in va_folds):
+                return None
             tr_m = _aggregate_fold_metrics(tr_folds)
             va_m = _aggregate_fold_metrics(va_folds)
         else:
-            tr_m = tr_m_pos if direction == 1 else self.segment_metrics(sig, self.split.train_start, self.split.train_end)
-            va_m = self.segment_metrics(sig, self.split.val_start, self.split.val_end)
+            tr_m = tr_m_pos if direction == 1 else self.segment_metrics(
+                sig, first_f.train_start, first_f.train_end, precomputed_ic=ic_in,
+            )
+            va_m = self.segment_metrics(sig, self.split.val_start, self.split.val_end, precomputed_ic=ic_in)
+        if tr_m['rank_icir'] is None or va_m['rank_icir'] is None:
+            return None
+        if (tr_m['rank_ic_mean'] or 0.0) <= 0.0:
+            return None
 
-        # Optional pool-level orthogonal residual IC penalty (on Train only -> zero Val leakage)
+        # Optional pool-level & library redundancy correlation (strictly on Train, zero OOS/Val label leak)
+        sig_tr = sig[:, self.split.train_start:self.split.train_end]
+        use_fast_rank_pearson = self.config.mode == 'cs' and self.config.preprocess in ('auto', 'rank')
+        min_vc = min(max(5, sig_tr.shape[1] // 5), max(1, sig_tr.shape[1]))
+        sig_tr_fin = np.isfinite(sig_tr) if (self.config.mode == 'cs' and not use_fast_rank_pearson) else None
+        sig_tr_rank = _rank_axis0_mid(sig_tr)[0] if (self.config.mode == 'cs' and not use_fast_rank_pearson) else None
+
         pool_max_corr = 0.0
         if pool_signals:
-            sig_tr = sig[:, self.split.train_start:self.split.train_end]
             for pm in pool_signals:
-                c = _fast_signal_corr(
-                    sig_tr,
-                    pm[:, self.split.train_start:self.split.train_end],
-                    mode=self.config.mode,
-                    min_cs=self.min_cs,
-                )
+                pm_tr = pm[:, self.split.train_start:self.split.train_end]
+                if use_fast_rank_pearson:
+                    cs_c = _pearson_axis0(sig_tr, pm_tr, min_obs=self.min_cs)
+                    ok_c = cs_c[np.isfinite(cs_c)]
+                    c = float(np.mean(ok_c)) if len(ok_c) >= min_vc else math.nan
+                elif self.config.mode == 'cs':
+                    pm_fin = np.isfinite(pm_tr)
+                    pm_rank, _ = _rank_axis0_mid(pm_tr)
+                    cs_c = _fast_cs_rank_ic_preranked(
+                        sig_tr, sig_tr_rank, sig_tr_fin, pm_tr, pm_rank, pm_fin, min_cs=self.min_cs,
+                    )
+                    ok_c = cs_c[np.isfinite(cs_c)]
+                    c = float(np.mean(ok_c)) if len(ok_c) >= min_vc else math.nan
+                else:
+                    c = _fast_signal_corr(sig_tr, pm_tr, mode=self.config.mode, min_cs=self.min_cs)
                 if math.isfinite(c) and abs(c) > pool_max_corr:
                     pool_max_corr = abs(c)
 
         lib_max_corr = 0.0
         if self.config.exclude_library_redundant and self.library_signals:
-            sig_tr = sig[:, self.split.train_start:self.split.train_end]
             for lib in self.library_signals:
-                c = _fast_signal_corr(
-                    sig_tr,
-                    lib['signal'][:, self.split.train_start:self.split.train_end],
-                    mode=self.config.mode,
-                    min_cs=self.min_cs,
-                )
+                if use_fast_rank_pearson:
+                    cs_c = _pearson_axis0(sig_tr, lib['sig_tr'], min_obs=self.min_cs)
+                    ok_c = cs_c[np.isfinite(cs_c)]
+                    c = float(np.mean(ok_c)) if len(ok_c) >= min_vc else math.nan
+                elif self.config.mode == 'cs':
+                    cs_c = _fast_cs_rank_ic_preranked(
+                        sig_tr, sig_tr_rank, sig_tr_fin,
+                        lib['sig_tr'], lib['rank_tr'], lib['fin_tr'],
+                        min_cs=self.min_cs,
+                    )
+                    ok_c = cs_c[np.isfinite(cs_c)]
+                    c = float(np.mean(ok_c)) if len(ok_c) >= min_vc else math.nan
+                else:
+                    c = _fast_signal_corr(sig_tr, lib['sig_tr'], mode=self.config.mode, min_cs=self.min_cs)
                 if math.isfinite(c) and abs(c) > lib_max_corr:
                     lib_max_corr = abs(c)
 
@@ -724,8 +983,24 @@ class FastFitnessEvaluator:
         """Run one-shot OOS evaluation, by-year breakdown, full 3-phase equity, and top-3 library corr."""
         node: ExprNode = cand['node']
         sig: np.ndarray = cand['signal']
-        tr = self.segment_metrics(sig, self.split.train_start, self.split.train_end, full_curve=True)
-        va = self.segment_metrics(sig, self.split.val_start, self.split.val_end, full_curve=True)
+        val_folds_summary: list[dict[str, Any]] = []
+        if self.split.split_mode == 'walk_forward' and len(self.split.folds) > 1:
+            tr_folds = [self.segment_metrics(sig, f.train_start, f.train_end) for f in self.split.folds]
+            va_folds = [self.segment_metrics(sig, f.val_start, f.val_end) for f in self.split.folds]
+            tr = _aggregate_fold_metrics(tr_folds)
+            va = _aggregate_fold_metrics(va_folds)
+            val_folds_summary = [
+                {
+                    'fold': idx + 1,
+                    'rank_ic_mean': f.get('rank_ic_mean'),
+                    'rank_icir': f.get('rank_icir'),
+                    'net_sharpe': f.get('net_sharpe'),
+                }
+                for idx, f in enumerate(va_folds)
+            ]
+        else:
+            tr = self.segment_metrics(sig, self.split.train_start, self.split.train_end, full_curve=True)
+            va = self.segment_metrics(sig, self.split.val_start, self.split.val_end, full_curve=True)
         oo = self.segment_metrics(sig, self.split.oos_start, self.split.oos_end, full_curve=True)
 
         # Full chronological equity curve across [0, n_bars)
@@ -791,6 +1066,7 @@ class FastFitnessEvaluator:
             'stats': cand['stats'],
             'train': tr_clean,
             'val': va_clean,
+            'val_folds': val_folds_summary,
             'oos': oo_clean,
             'oos_retention': _safe_float(oos_retention) if oos_retention is not None else None,
             'fdr_q': fdr_q,
@@ -912,8 +1188,8 @@ def _generate_templates(
                 _add(f'ts_zscore(close, {w})')
             if 'ts_rank_pct' in oset and w >= 5:
                 _add(f'ts_rank_pct(close, {w})')
-            if 'ts_slope' in oset and w >= 5:
-                _add(f'ts_slope(close, {w})')
+            if {'ts_slope', 'div'}.issubset(oset) and w >= 5:
+                _add(f'div(ts_slope(close, {w}), close)')
             if {'ts_sma', 'ts_std', 'sub', 'div'}.issubset(oset) and w >= 5:
                 _add(f'div(close - ts_sma(close, {w}), ts_std(close, {w}))')
             if {'ts_returns', 'ts_std', 'div'}.issubset(oset) and 'ret1' in fset and w >= 5:
@@ -937,10 +1213,32 @@ def _generate_templates(
         for w in windows:
             if 'ts_skew' in oset and w >= 10:
                 _add(f'-ts_skew(ret1, {w})')
+            if 'ts_ir' in oset and w >= 10:
+                _add(f'ts_ir(ret1, {w})')
             if 'ts_decay_linear' in oset and w >= 5:
                 _add(f'ts_decay_linear(ret1, {w})')
             if 'ts_ema' in oset and w >= 5:
                 _add(f'ts_ema(ret1, {w})')
+            if {'tanh', 'ts_zscore', 'ts_sma'}.issubset(oset) and w >= 10:
+                _add(f'ts_sma(tanh(ts_zscore(ret1, 20)), {w})')
+
+    if 'vwap_wedge' in fset:
+        for w in windows:
+            if 'ts_ema' in oset and w >= 10:
+                _add(f'ts_ema(vwap_wedge, {w})')
+            if 'ts_ir' in oset and w >= 10:
+                _add(f'ts_ir(vwap_wedge, {w})')
+            if {'ts_resid', 'ts_ema'}.issubset(oset) and 'ret1' in fset and w >= 10:
+                _add(f'ts_ema(ts_resid(vwap_wedge, ret1, {max(20, w)}), {w})')
+            if {'div', 'ts_ema'}.issubset(oset) and 'hl_range' in fset and w >= 10:
+                _add(f'ts_ema(div(vwap_wedge, ts_ema(hl_range, 20)), {w})')
+
+    if 'overnight_ret' in fset:
+        for w in windows:
+            if 'ts_sma' in oset and w >= 10:
+                _add(f'-ts_sma(overnight_ret, {w})')
+            if {'ts_resid', 'ts_ema'}.issubset(oset) and 'ret1' in fset and w >= 10:
+                _add(f'-ts_ema(ts_resid(overnight_ret, ret1, {max(20, w)}), {w})')
 
     if 'close_pos' in fset:
         for w in windows:
@@ -977,8 +1275,14 @@ def _generate_templates(
                 _add(f'ts_zscore(vol_oi_ratio, {w})')
             if 'ts_corr' in oset and 'close_pos' in fset and w >= 10:
                 _add(f'ts_corr(close_pos, vol_oi_ratio, {w})')
+    if 'amihud' in fset:
+        for w in windows:
+            if 'ts_zscore' in oset and w >= 10:
+                _add(f'ts_zscore(amihud, {w})')
+            if 'ts_sma' in oset and w >= 10:
+                _add(f'ts_sma(amihud, {w})')
 
-    # 3. Term structure (carry & basis_ret)
+    # 3. Term structure (carry, basis_ret, far_ret)
     if 'carry' in fset:
         _add('carry')
         for w in windows:
@@ -986,6 +1290,8 @@ def _generate_templates(
                 _add(f'ts_ema(carry, {w})')
             if 'ts_zscore' in oset and w >= 5:
                 _add(f'ts_zscore(carry, {w})')
+            if 'ts_ir' in oset and w >= 20:
+                _add(f'ts_ir(carry, {w})')
             if 'ts_delta' in oset:
                 _add(f'ts_delta(carry, {w})')
             if 'ts_decay_linear' in oset:
@@ -1000,10 +1306,18 @@ def _generate_templates(
                 _add(f'ts_sma(basis_ret, {w})')
             if 'ts_ema' in oset:
                 _add(f'ts_ema(basis_ret, {w})')
+            if 'ts_ir' in oset and w >= 10:
+                _add(f'ts_ir(basis_ret, {w})')
             if 'ts_decay_linear' in oset:
                 _add(f'ts_decay_linear(basis_ret, {w})')
             if 'ts_zscore' in oset and w >= 5:
                 _add(f'ts_zscore(basis_ret, {w})')
+    if 'far_ret' in fset:
+        for w in windows:
+            if 'ts_ir' in oset and w >= 10:
+                _add(f'ts_ir(far_ret, {w})')
+            if {'ts_resid', 'ts_ir'}.issubset(oset) and 'basis_ret' in fset and w >= 20:
+                _add(f'ts_ir(ts_resid(far_ret, basis_ret, {w}), {w})')
 
     # Parse, validate, and deduplicate by canonical string
     seen: set[str] = set()
@@ -1012,6 +1326,8 @@ def _generate_templates(
         try:
             node = parse_expr(text, mode=mode)
         except ExprError:
+            continue
+        if not _is_dimensionally_sound(node) or not _is_structurally_clean(node):
             continue
         c = canonical_expr(node)
         if c not in seen:
@@ -1032,6 +1348,11 @@ def _valid_windows_for(op_name: str, windows: Sequence[int]) -> list[int]:
     return valid
 
 
+def _stationary_features(features: Sequence[str]) -> list[str]:
+    stat = [f for f in features if _FEATURE_DIMS.get(f, (0, 0)) == (0, 0)]
+    return stat if stat else list(features)
+
+
 def _random_typed_tree(
     rng: random.Random,
     features: Sequence[str],
@@ -1040,16 +1361,40 @@ def _random_typed_tree(
     max_depth: int,
     *,
     grow: bool = True,
+    allow_raw_levels: bool = False,
+    positive_only: bool = False,
 ) -> ExprNode:
+    stat_feats = _stationary_features(features)
     if max_depth <= 1 or (grow and rng.random() < 0.25):
-        return FeatureNode(rng.choice(features))
+        if positive_only:
+            pos = [f for f in features if f in _POSITIVE_FEATURES]
+            pool = pos if pos else list(features)
+        else:
+            pool = features if allow_raw_levels else stat_feats
+        return FeatureNode(rng.choice(pool))
 
     op_name = rng.choice(ops)
     spec = OPERATORS[op_name]
+    child_allow_raw = op_name in _STATIONARIZING_UNARY_TS_OPS
+    child_pos_only = op_name == 'ts_returns'
     args: list[ExprNode] = []
-    for arg_t in spec.arg_types:
+    for idx, arg_t in enumerate(spec.arg_types):
         if arg_t == 'panel':
-            args.append(_random_typed_tree(rng, features, ops, windows, max_depth - 1, grow=grow))
+            if child_pos_only and idx == 0:
+                pos = [f for f in features if f in _POSITIVE_FEATURES]
+                args.append(FeatureNode(rng.choice(pos if pos else list(features))))
+            else:
+                args.append(
+                    _random_typed_tree(
+                        rng,
+                        features,
+                        ops,
+                        windows,
+                        max_depth - 1,
+                        grow=grow,
+                        allow_raw_levels=(child_allow_raw and idx == 0),
+                    )
+                )
         elif arg_t == 'window':
             args.append(WindowNode(rng.choice(_valid_windows_for(op_name, windows))))
         elif arg_t == 'scalar':
@@ -1096,17 +1441,24 @@ def _crossover(
     parent_b: ExprNode,
     max_depth: int,
     max_nodes: int,
+    *,
+    max_lookback: Optional[int] = None,
 ) -> ExprNode:
     pa = _panel_paths(parent_a)
     pb = _panel_paths(parent_b)
     if not pa or not pb:
         return parent_a
-    for _ in range(6):
+    for _ in range(8):
         path_a = rng.choice(pa)
         sub_b = _get_at(parent_b, rng.choice(pb))
         child = _replace_at(parent_a, path_a, sub_b)
         st = expr_stats(child)
-        if st['depth'] <= max_depth and st['nodes'] <= max_nodes:
+        if (
+            st['depth'] <= max_depth
+            and st['nodes'] <= max_nodes
+            and _is_dimensionally_sound(child)
+            and _is_structurally_clean(child, max_lookback=max_lookback)
+        ):
             return child
     return parent_a
 
@@ -1119,6 +1471,8 @@ def _mutate(
     windows: Sequence[int],
     max_depth: int,
     max_nodes: int,
+    *,
+    max_lookback: Optional[int] = None,
 ) -> ExprNode:
     roll = rng.random()
     # 1. Window perturbation (40%): shift an existing window to a nearby value
@@ -1138,7 +1492,9 @@ def _mutate(
             valid = _valid_windows_for(parent_op, windows)
             others = [w for w in valid if w != cur_w]
             if others:
-                return _replace_at(node, path, WindowNode(rng.choice(others)))
+                cand_w = _replace_at(node, path, WindowNode(rng.choice(others)))
+                if _is_structurally_clean(cand_w, max_lookback=max_lookback):
+                    return cand_w
 
     # 2. Point operator / feature replacement (30%): preserve exact arity & arg_types
     if roll < 0.70:
@@ -1147,9 +1503,13 @@ def _mutate(
             path = rng.choice(paths)
             target = _get_at(node, path)
             if isinstance(target, FeatureNode):
-                others = [f for f in features if f != target.name]
+                t_dim = _FEATURE_DIMS.get(target.name, (0, 0))
+                same_dim = [f for f in features if f != target.name and _FEATURE_DIMS.get(f, (0, 0)) == t_dim]
+                others = same_dim if same_dim else [f for f in _stationary_features(features) if f != target.name]
                 if others:
-                    return _replace_at(node, path, FeatureNode(rng.choice(others)))
+                    cand_m = _replace_at(node, path, FeatureNode(rng.choice(others)))
+                    if _is_dimensionally_sound(cand_m) and _is_structurally_clean(cand_m, max_lookback=max_lookback):
+                        return cand_m
             elif isinstance(target, OpNode):
                 t_spec = OPERATORS[target.op]
                 same_sig = [
@@ -1163,19 +1523,26 @@ def _mutate(
                     for idx, a in enumerate(new_args):
                         if isinstance(a, WindowNode) and not (new_spec.min_window <= a.value <= new_spec.max_window):
                             new_args[idx] = WindowNode(rng.choice(_valid_windows_for(new_op, windows)))
-                    return _replace_at(node, path, OpNode(new_op, tuple(new_args)))
+                    cand_m = _replace_at(node, path, OpNode(new_op, tuple(new_args)))
+                    if _is_dimensionally_sound(cand_m) and _is_structurally_clean(cand_m, max_lookback=max_lookback):
+                        return cand_m
 
     # 3. Subtree mutation (30%): replace random panel subtree within depth budget
     paths = _panel_paths(node)
     if not paths:
         return node
-    for _ in range(5):
+    for _ in range(8):
         path = rng.choice(paths)
         rem_depth = max(1, max_depth - len(path))
         sub = _random_typed_tree(rng, features, ops, windows, min(rem_depth, 3), grow=True)
         child = _replace_at(node, path, sub)
         st = expr_stats(child)
-        if st['depth'] <= max_depth and st['nodes'] <= max_nodes:
+        if (
+            st['depth'] <= max_depth
+            and st['nodes'] <= max_nodes
+            and _is_dimensionally_sound(child)
+            and _is_structurally_clean(child, max_lookback=max_lookback)
+        ):
             return child
     return node
 
@@ -1292,8 +1659,16 @@ def _build_pool_composite(
     cnt = finite.sum(axis=0)
     comp = np.where(cnt > 0, np.where(finite, stack, 0.0).sum(axis=0) / np.maximum(cnt, 1), np.nan)
 
-    tr = evaluator.segment_metrics(comp, evaluator.split.train_start, evaluator.split.train_end)
-    va = evaluator.segment_metrics(comp, evaluator.split.val_start, evaluator.split.val_end)
+    if evaluator.split.split_mode == 'walk_forward' and len(evaluator.split.folds) > 1:
+        tr = _aggregate_fold_metrics([
+            evaluator.segment_metrics(comp, f.train_start, f.train_end) for f in evaluator.split.folds
+        ])
+        va = _aggregate_fold_metrics([
+            evaluator.segment_metrics(comp, f.val_start, f.val_end) for f in evaluator.split.folds
+        ])
+    else:
+        tr = evaluator.segment_metrics(comp, evaluator.split.train_start, evaluator.split.train_end)
+        va = evaluator.segment_metrics(comp, evaluator.split.val_start, evaluator.split.val_end)
     oo = evaluator.segment_metrics(comp, evaluator.split.oos_start, evaluator.split.oos_end)
     _, full_net, _ = evaluator._simulate_slice_returns(comp, 0, evaluator.n_bars)
     full_eq = _daily_to_equity(full_net)
@@ -1522,12 +1897,16 @@ def run_factor_mining(
                 r = rng.random()
                 if r < config.crossover_prob and len(population) >= 2:
                     p2 = _tournament(population)['node']
-                    child = _crossover(rng, p1, p2, max_depth, max_nodes)
+                    child = _crossover(rng, p1, p2, max_depth, max_nodes, max_lookback=evaluator.max_lookback)
                 elif r < config.crossover_prob + config.mutation_prob:
-                    child = _mutate(rng, p1, features, ops, windows, max_depth, max_nodes)
+                    child = _mutate(rng, p1, features, ops, windows, max_depth, max_nodes, max_lookback=evaluator.max_lookback)
                 else:
                     child = _random_typed_tree(rng, features, ops, windows, rng.randint(2, max_depth), grow=True)
 
+                if gen_attempts < pop_size * 2 and any(
+                    subtree_jaccard(child, el['node']) >= 0.85 for el in next_pop[:elite_count]
+                ):
+                    continue
                 res = _eval_node(child, 'gp', pool_sigs=pool_sigs)
                 if res is not None and res['canonical'] not in seen_next:
                     seen_next.add(res['canonical'])
@@ -1701,7 +2080,8 @@ def evaluate_single_expression(
     if direction_override in (1, -1):
         direction = int(direction_override)
     else:
-        tr_m = evaluator.segment_metrics(sig_pos, split.train_start, split.train_end)
+        first_f = split.folds[0]
+        tr_m = evaluator.segment_metrics(sig_pos, first_f.train_start, first_f.train_end)
         tr_ic = tr_m['rank_ic_mean']
         direction = 1 if (tr_ic is None or tr_ic >= 0.0) else -1
 

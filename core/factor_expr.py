@@ -27,6 +27,7 @@ from core.factor_ops import (
     op_sign,
     op_signed_log,
     op_signed_power,
+    op_tanh,
     ts_argmax,
     ts_argmin,
     ts_corr,
@@ -35,9 +36,11 @@ from core.factor_ops import (
     ts_delay,
     ts_delta,
     ts_ema,
+    ts_ir,
     ts_max,
     ts_min,
     ts_rank_pct,
+    ts_resid,
     ts_returns,
     ts_skew,
     ts_slope,
@@ -93,6 +96,7 @@ WINDOW_PRESETS: Dict[str, Tuple[int, ...]] = {
     'short': (3, 5, 10, 15, 20),
     'medium': (5, 10, 20, 40, 60),
     'full': (5, 10, 20, 40, 60, 120),
+    'long': (10, 20, 40, 60, 120, 180, 240),
 }
 
 PROTECTED_FACTOR_KEYS = frozenset({
@@ -223,6 +227,8 @@ FEATURES: Dict[str, FeatureSpec] = {
         FeatureSpec('settle', 'ohlc', '复权结算价', 'Adjusted Settle', '无跳空复权结算价', 'Causal roll-adjusted settle'),
         FeatureSpec('ret1', 'ohlc', '日对数收益', '1d Log Return', '1日复权收盘对数收益率', '1-bar log return on adjusted close'),
         FeatureSpec('intraday_ret', 'ohlc', '日内收益', 'Intraday Return', '(收盘-开盘)/开盘', '(close - open) / open'),
+        FeatureSpec('overnight_ret', 'ohlc', '隔夜跳空收益', 'Overnight Return', '无换月跳空的隔夜对数收益 ln(开盘/昨收)', 'Roll-free overnight log return'),
+        FeatureSpec('vwap_wedge', 'ohlc', '收盘结算偏离', 'Close-VWAP Wedge', '收盘价相对全日结算价(VWAP)对数偏离 ln(close/settle)', 'Log close-over-settle VWAP wedge'),
         FeatureSpec('hl_range', 'ohlc', '日内振幅', 'High-Low Range', '(最高-最低)/收盘', '(high - low) / close'),
         FeatureSpec('close_pos', 'ohlc', '收盘位置', 'Close Position', '(收盘-最低)/(最高-最低)', '(close - low) / (high - low)'),
         FeatureSpec('volume', 'flow', '加权成交量', 'Weighted Volume', '持仓加权连续成交量', 'OI-weighted continuous volume'),
@@ -230,8 +236,10 @@ FEATURES: Dict[str, FeatureSpec] = {
         FeatureSpec('vol_chg', 'flow', '成交量变化', 'Volume Change', '1日成交量对数变化', '1-bar log change in volume'),
         FeatureSpec('oi_chg', 'flow', '持仓量变化', 'OI Change', '1日持仓量对数变化', '1-bar log change in open interest'),
         FeatureSpec('vol_oi_ratio', 'flow', '量仓比', 'Volume/OI Ratio', '成交量/持仓量（投机活跃度）', 'volume / open interest'),
+        FeatureSpec('amihud', 'flow', '相对冲击成本', 'Relative Amihud', '量纲无关的单位相对成交量收益冲击 |ret1|/(vol/sma20)', 'Scale-free return impact per relative volume'),
         FeatureSpec('carry', 'term_structure', '展期收益', 'Annualized Carry', '年化近远月期限结构贴水率', 'Annualized near-vs-far log carry'),
         FeatureSpec('basis_ret', 'term_structure', '基差日收益', 'Basis Return', '无跳空近月减远月日对数收益', 'Roll-free near-minus-far daily log return'),
+        FeatureSpec('far_ret', 'term_structure', '远月日收益', 'Deferred Return', '无跳空次主力远月合约日对数收益 (ret1 - basis_ret)', 'Roll-free deferred contract daily log return'),
     )
 }
 
@@ -297,6 +305,16 @@ def _op_cs_rank(x: np.ndarray) -> np.ndarray:
     return cs_rank(x, center=True)
 
 
+def _op_ts_ir(x: np.ndarray, w: int) -> np.ndarray:
+    wi = int(w)
+    return ts_ir(x, wi, min_periods=max(3, wi // 3))
+
+
+def _op_ts_resid(y: np.ndarray, x: np.ndarray, w: int) -> np.ndarray:
+    wi = int(w)
+    return ts_resid(y, x, wi, min_periods=max(5, wi // 3))
+
+
 OPERATORS: Dict[str, OpSpec] = {
     spec.name: spec
     for spec in (
@@ -317,9 +335,11 @@ OPERATORS: Dict[str, OpSpec] = {
         # Volatility & Correlation
         OpSpec('ts_std', 'volatility_corr', ('panel', 'window'), _op_ts_std, '滚动标准差', 'Rolling Std', 'ts_std(x, w)', min_window=2),
         OpSpec('ts_zscore', 'volatility_corr', ('panel', 'window'), ts_zscore, '时序标准化', 'TS Z-Score', 'ts_zscore(x, w)', min_window=3),
+        OpSpec('ts_ir', 'volatility_corr', ('panel', 'window'), _op_ts_ir, '滚动信息比', 'Rolling IR', 'ts_ir(x, w)', min_window=5),
         OpSpec('ts_skew', 'volatility_corr', ('panel', 'window'), ts_skew, '滚动偏度', 'Rolling Skewness', 'ts_skew(x, w)', min_window=5),
         OpSpec('ts_corr', 'volatility_corr', ('panel', 'panel', 'window'), ts_corr, '滚动相关性', 'Rolling Corr', 'ts_corr(x, y, w)', min_window=5, commutative_pair=True),
         OpSpec('ts_cov', 'volatility_corr', ('panel', 'panel', 'window'), ts_cov, '滚动协方差', 'Rolling Cov', 'ts_cov(x, y, w)', min_window=5, commutative_pair=True),
+        OpSpec('ts_resid', 'volatility_corr', ('panel', 'panel', 'window'), _op_ts_resid, '滚动正交残差', 'Rolling Orth Residual', 'ts_resid(x, y, w)', min_window=10),
         # Cross-sectional
         OpSpec('cs_rank', 'cross_section', ('panel',), _op_cs_rank, '截面排名', 'CS Rank', 'cs_rank(x)', cs_only=True),
         OpSpec('cs_zscore', 'cross_section', ('panel',), cs_zscore, '截面标准化', 'CS Z-Score', 'cs_zscore(x)', cs_only=True),
@@ -333,6 +353,7 @@ OPERATORS: Dict[str, OpSpec] = {
         OpSpec('neg', 'math', ('panel',), op_neg, '取反', 'Negate', 'neg(x)'),
         OpSpec('sign', 'math', ('panel',), op_sign, '符号函数', 'Sign', 'sign(x)'),
         OpSpec('signed_log', 'math', ('panel',), op_signed_log, '带符号对数', 'Signed Log', 'signed_log(x)'),
+        OpSpec('tanh', 'math', ('panel',), op_tanh, '双曲正切压缩', 'Tanh Squash', 'tanh(x)'),
         OpSpec('signed_power', 'math', ('panel', 'scalar'), op_signed_power, '带符号幂次', 'Signed Power', 'signed_power(x, p)'),
     )
 }
@@ -683,7 +704,10 @@ def expr_stats(node: ExprNode) -> dict[str, Any]:
     def _walk(n: ExprNode) -> Tuple[int, int, int]:
         if isinstance(n, FeatureNode):
             features.add(n.name)
-            lb = 1 if n.name in ('ret1', 'vol_chg', 'oi_chg', 'basis_ret') else 0
+            lb = (
+                20 if n.name == 'amihud'
+                else (1 if n.name in ('ret1', 'overnight_ret', 'vol_chg', 'oi_chg', 'basis_ret', 'far_ret') else 0)
+            )
             return 1, 1, lb
         if isinstance(n, (WindowNode, ScalarNode)):
             return 1, 1, 0
@@ -784,9 +808,11 @@ def explain_expr(node: ExprNode, *, lang: Literal['zh', 'en'] = 'zh') -> str:
                 'ts_argmin': lambda: f'{e[0]}过去{e[1]}低点距今位置',
                 'ts_std': lambda: f'{e[0]}的{e[1]}波动率',
                 'ts_zscore': lambda: f'{e[0]}的{e[1]}时序标准化(Z-Score)',
+                'ts_ir': lambda: f'{e[0]}的{e[1]}信息比(均值/波动)',
                 'ts_skew': lambda: f'{e[0]}的{e[1]}偏度',
                 'ts_corr': lambda: f'{e[0]}与{e[1]}的{e[2]}相关性',
                 'ts_cov': lambda: f'{e[0]}与{e[1]}的{e[2]}协方差',
+                'ts_resid': lambda: f'{e[0]}对{e[1]}的{e[2]}滚动正交残差',
                 'cs_rank': lambda: f'对[{e[0]}]做截面排序',
                 'cs_zscore': lambda: f'对[{e[0]}]做截面标准化',
                 'cs_demean': lambda: f'对[{e[0]}]做截面去均值',
@@ -798,6 +824,7 @@ def explain_expr(node: ExprNode, *, lang: Literal['zh', 'en'] = 'zh') -> str:
                 'neg': lambda: f'反向({e[0]})',
                 'sign': lambda: f'方向符号({e[0]})',
                 'signed_log': lambda: f'对数压缩({e[0]})',
+                'tanh': lambda: f'双曲正切压缩({e[0]})',
                 'signed_power': lambda: f'({e[0]})的{e[1]}次带符号幂',
             }
             return templates_zh[op]()
@@ -816,9 +843,11 @@ def explain_expr(node: ExprNode, *, lang: Literal['zh', 'en'] = 'zh') -> str:
             'ts_argmin': lambda: f'{e[1]} low recency of {e[0]}',
             'ts_std': lambda: f'{e[1]} std of {e[0]}',
             'ts_zscore': lambda: f'{e[1]} time-series z-score of {e[0]}',
+            'ts_ir': lambda: f'{e[1]} rolling IR of {e[0]}',
             'ts_skew': lambda: f'{e[1]} skewness of {e[0]}',
             'ts_corr': lambda: f'{e[2]} rolling corr({e[0]}, {e[1]})',
             'ts_cov': lambda: f'{e[2]} rolling cov({e[0]}, {e[1]})',
+            'ts_resid': lambda: f'{e[2]} rolling orth-residual({e[0]} | {e[1]})',
             'cs_rank': lambda: f'cross-sectional rank of [{e[0]}]',
             'cs_zscore': lambda: f'cross-sectional z-score of [{e[0]}]',
             'cs_demean': lambda: f'cross-sectional demean of [{e[0]}]',
@@ -830,6 +859,7 @@ def explain_expr(node: ExprNode, *, lang: Literal['zh', 'en'] = 'zh') -> str:
             'neg': lambda: f'negated({e[0]})',
             'sign': lambda: f'sign({e[0]})',
             'signed_log': lambda: f'signed_log({e[0]})',
+            'tanh': lambda: f'tanh({e[0]})',
             'signed_power': lambda: f'signed_power({e[0]}, {e[1]})',
         }
         return templates_en[op]()
@@ -878,6 +908,20 @@ class ExprEvalContext:
             c = ctx.panel_adjusted('close')
             o = ctx.panel_adjusted('open')
             return op_safe_div(c - o, o, clip=10.0)
+        if name == 'overnight_ret':
+            c = ctx.panel_adjusted('close')
+            o = ctx.panel_adjusted('open')
+            r1 = self.feature('ret1')
+            ok = np.isfinite(c) & np.isfinite(o) & (c > 0.0) & (o > 0.0)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                r_in = np.where(ok, np.log(np.where(ok, c / o, 1.0)), np.nan)
+            return np.where(np.isfinite(r1) & np.isfinite(r_in), r1 - r_in, np.nan)
+        if name == 'vwap_wedge':
+            c = ctx.panel_adjusted('close')
+            st = ctx.panel_adjusted('settle')
+            ok = np.isfinite(c) & np.isfinite(st) & (c > 0.0) & (st > 0.0)
+            with np.errstate(divide='ignore', invalid='ignore'):
+                return np.where(ok, np.log(np.where(ok, c / st, 1.0)), np.nan)
         if name == 'hl_range':
             h = ctx.panel_adjusted('high')
             lo = ctx.panel_adjusted('low')
@@ -900,10 +944,18 @@ class ExprEvalContext:
             return ts_returns(self.feature('oi'), 1, log=True)
         if name == 'vol_oi_ratio':
             return op_safe_div(self.feature('volume'), self.feature('oi'), clip=1e4)
+        if name == 'amihud':
+            v = self.feature('volume')
+            rel_v = op_safe_div(v, ts_sma(v, 20, min_periods=7), clip=1e4)
+            return op_safe_div(op_abs(self.feature('ret1')), rel_v, clip=1e3)
         if name == 'carry':
             return ctx.panel_carry().copy()
         if name == 'basis_ret':
             return ctx.panel_basis_returns().copy()
+        if name == 'far_ret':
+            r1 = self.feature('ret1')
+            br = self.feature('basis_ret')
+            return np.where(np.isfinite(r1) & np.isfinite(br), r1 - br, np.nan)
         raise ExprError(f'Unknown feature {name!r}', kind='feature')
 
     def evaluate(self, node: ExprNode) -> np.ndarray:
@@ -1090,6 +1142,9 @@ def generate_factor_code(
         if op == 'signed_log':
             used_ops.add('op_signed_log')
             return f'op_signed_log({args_code[0]})'
+        if op == 'tanh':
+            used_ops.add('op_tanh')
+            return f'op_tanh({args_code[0]})'
         if op == 'signed_power':
             used_ops.add('op_signed_power')
             return f'op_signed_power({args_code[0]}, {args_code[1]})'
@@ -1099,6 +1154,12 @@ def generate_factor_code(
         if op in ('ts_sma', 'ts_std', 'ts_min', 'ts_max', 'ts_argmax', 'ts_argmin', 'ts_decay_linear'):
             used_ops.add(op)
             return f'{op}({args_code[0]}, {args_code[1]}, min_periods=max(2, {args_code[1]} // 3))'
+        if op == 'ts_ir':
+            used_ops.add('ts_ir')
+            return f'ts_ir({args_code[0]}, {args_code[1]}, min_periods=max(3, {args_code[1]} // 3))'
+        if op == 'ts_resid':
+            used_ops.add('ts_resid')
+            return f'ts_resid({args_code[0]}, {args_code[1]}, {args_code[2]}, min_periods=max(5, {args_code[2]} // 3))'
         if op == 'cs_rank':
             used_ops.add('cs_rank')
             return f'cs_rank({args_code[0]}, center=True)'
@@ -1120,6 +1181,29 @@ def generate_factor_code(
             used_ops.add('op_safe_div')
             feat_lines.append("        _o = ctx.panel_adjusted('open')")
             feat_lines.append("        f_intraday_ret = op_safe_div(ctx.panel_adjusted('close') - _o, _o, clip=10.0)")
+        elif fname == 'overnight_ret':
+            needs_np = True
+            used_ops.add('ts_returns')
+            feat_lines.append("        _c_on = ctx.panel_adjusted('close')")
+            feat_lines.append("        _o_on = ctx.panel_adjusted('open')")
+            feat_lines.append("        _r1_on = ts_returns(_c_on, 1, log=True)")
+            feat_lines.append("        _ok_on = np.isfinite(_c_on) & np.isfinite(_o_on) & (_c_on > 0.0) & (_o_on > 0.0)")
+            feat_lines.append(
+                "        with np.errstate(divide='ignore', invalid='ignore'):\n"
+                "            _rin_on = np.where(_ok_on, np.log(np.where(_ok_on, _c_on / _o_on, 1.0)), np.nan)"
+            )
+            feat_lines.append(
+                "        f_overnight_ret = np.where(np.isfinite(_r1_on) & np.isfinite(_rin_on), _r1_on - _rin_on, np.nan)"
+            )
+        elif fname == 'vwap_wedge':
+            needs_np = True
+            feat_lines.append("        _c_vw = ctx.panel_adjusted('close')")
+            feat_lines.append("        _s_vw = ctx.panel_adjusted('settle')")
+            feat_lines.append("        _ok_vw = np.isfinite(_c_vw) & np.isfinite(_s_vw) & (_c_vw > 0.0) & (_s_vw > 0.0)")
+            feat_lines.append(
+                "        with np.errstate(divide='ignore', invalid='ignore'):\n"
+                "            f_vwap_wedge = np.where(_ok_vw, np.log(np.where(_ok_vw, _c_vw / _s_vw, 1.0)), np.nan)"
+            )
         elif fname == 'hl_range':
             used_ops.add('op_safe_div')
             feat_lines.append(
@@ -1166,10 +1250,27 @@ def generate_factor_code(
                 "np.where(np.isfinite(_v_r) & (_v_r > 0.0), _v_r, np.nan), "
                 "np.where(np.isfinite(_o_r) & (_o_r > 0.0), _o_r, np.nan), clip=1e4)"
             )
+        elif fname == 'amihud':
+            needs_np = True
+            used_ops.update({'op_abs', 'op_safe_div', 'ts_returns', 'ts_sma'})
+            feat_lines.append("        _v_am = ctx.panel_weighted('volume')")
+            feat_lines.append("        _vp_am = np.where(np.isfinite(_v_am) & (_v_am > 0.0), _v_am, np.nan)")
+            feat_lines.append("        _rv_am = op_safe_div(_vp_am, ts_sma(_vp_am, 20, min_periods=7), clip=1e4)")
+            feat_lines.append(
+                "        f_amihud = op_safe_div(op_abs(ts_returns(ctx.panel_adjusted('close'), 1, log=True)), _rv_am, clip=1e3)"
+            )
         elif fname == 'carry':
             feat_lines.append("        f_carry = ctx.panel_carry()")
         elif fname == 'basis_ret':
             feat_lines.append("        f_basis_ret = ctx.panel_basis_returns()")
+        elif fname == 'far_ret':
+            needs_np = True
+            used_ops.add('ts_returns')
+            feat_lines.append("        _r1_fr = ts_returns(ctx.panel_adjusted('close'), 1, log=True)")
+            feat_lines.append("        _br_fr = ctx.panel_basis_returns()")
+            feat_lines.append(
+                "        f_far_ret = np.where(np.isfinite(_r1_fr) & np.isfinite(_br_fr), _r1_fr - _br_fr, np.nan)"
+            )
 
     doc_lines = [f'{display_label} (mined formulaic CTA factor).', '', f'Expression: ``{expr_str}``']
     if description.strip():

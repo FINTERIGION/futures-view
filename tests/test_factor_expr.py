@@ -227,3 +227,36 @@ def test_constant_folding_overflow_and_docstring_breakout_are_neutralized():
     cls = getattr(mod, gen['class_name'])
     assert issubclass(cls, Factor)
     assert '"""' in cls.label
+
+
+def test_stationary_futures_features_and_ops_codegen_roundtrip():
+    market = _monotonic_trend_market(140)
+    ctx = FactorContext(market)
+    expr = (
+        'cs_rank(ts_ir(far_ret, 30)) + '
+        'cs_rank(ts_ema(ts_resid(vwap_wedge, ret1, 30), 20)) - '
+        'cs_rank(ts_sma(tanh(overnight_ret) + amihud, 20))'
+    )
+    node = parse_expr(expr, mode='cs')
+    zh = explain_expr(node, lang='zh')
+    en = explain_expr(node, lang='en')
+    assert '滚动正交残差' in zh and '信息比' in zh
+    assert 'orth-residual' in en and 'rolling IR' in en
+
+    for param_win in (True, False):
+        gen = generate_factor_code(
+            key='gp_orth_test',
+            expr=expr,
+            label='GP Orth Test',
+            category='custom',
+            mode='cs',
+            direction=1,
+            parameterize_windows=param_win,
+        )
+        mod = types.ModuleType('factors._gen_orth_test')
+        mod.__package__ = 'factors'
+        exec(compile(gen['code'], gen['filename'], 'exec'), mod.__dict__)
+        cls = getattr(mod, gen['class_name'])
+        mat_gen = evaluate_factor_matrix(cls, ctx)
+        mat_ref = evaluate_expr(expr, ctx, mode='cs', direction=1)
+        np.testing.assert_allclose(mat_gen, mat_ref, equal_nan=True, atol=1e-12)
