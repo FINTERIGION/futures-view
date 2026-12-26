@@ -31,6 +31,7 @@ import uuid
 from typing import Iterable, List, Optional, Sequence
 
 from core.alert import DEFAULT_ALERT_CASH
+from datafeed.roll_calendar import normalize_roll_mode
 from web.config import ALERT_DELIVERY_RETENTION, DB_PATH, RUN_RETENTION, WEB_RESULTS_DIR
 from web.serialize import jsonable
 
@@ -75,6 +76,7 @@ CREATE TABLE IF NOT EXISTS alert_monitors (
     params_json TEXT NOT NULL DEFAULT '{}',
     cash REAL NOT NULL DEFAULT 100000.0,
     start TEXT,
+    roll_mode TEXT NOT NULL DEFAULT 'calendar',
     notify_enabled INTEGER NOT NULL DEFAULT 1,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
@@ -165,6 +167,10 @@ def _migrate_schema(conn: sqlite3.Connection) -> None:
         )
     if 'start' not in mon_cols:
         conn.execute('ALTER TABLE alert_monitors ADD COLUMN start TEXT')
+    if 'roll_mode' not in mon_cols:
+        conn.execute(
+            "ALTER TABLE alert_monitors ADD COLUMN roll_mode TEXT NOT NULL DEFAULT 'calendar'"
+        )
     _migrate_run_artifacts(conn)
     conn.commit()
 
@@ -681,6 +687,7 @@ def delete_all_sessions() -> None:
 
 def _monitor_to_dict(row: sqlite3.Row) -> dict:
     raw_cash = row['cash']
+    raw_roll = row['roll_mode'] if 'roll_mode' in row.keys() else None
     return {
         'id': row['id'],
         'name': row['name'] or '',
@@ -689,6 +696,7 @@ def _monitor_to_dict(row: sqlite3.Row) -> dict:
         'params': json.loads(row['params_json']) if row['params_json'] else {},
         'cash': float(raw_cash) if raw_cash is not None else DEFAULT_ALERT_CASH,
         'start': row['start'] or None,
+        'roll_mode': normalize_roll_mode(raw_roll or 'calendar'),
         'notify_enabled': bool(row['notify_enabled']),
         'created_at': float(row['created_at']),
         'updated_at': float(row['updated_at']),
@@ -728,6 +736,7 @@ def create_alert_monitor(
     name: str = '',
     cash: float = DEFAULT_ALERT_CASH,
     start: Optional[str] = None,
+    roll_mode: str = 'calendar',
     notify_enabled: bool = True,
     monitor_id: Optional[str] = None,
     created_at: Optional[float] = None,
@@ -736,11 +745,12 @@ def create_alert_monitor(
     mid = (monitor_id or '').strip() or uuid.uuid4().hex[:12]
     ts_created = float(created_at) if created_at is not None else now
     clean_start = (start or '').strip() or None
+    norm_roll = normalize_roll_mode(roll_mode)
     with _write_tx() as conn:
         conn.execute(
             'INSERT INTO alert_monitors '
-            '(id, name, strategy, symbols_json, params_json, cash, start, notify_enabled, created_at, updated_at) '
-            'VALUES (?,?,?,?,?,?,?,?,?,?)',
+            '(id, name, strategy, symbols_json, params_json, cash, start, roll_mode, notify_enabled, created_at, updated_at) '
+            'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             (
                 mid,
                 (name or '').strip(),
@@ -749,6 +759,7 @@ def create_alert_monitor(
                 json.dumps(jsonable(params or {})),
                 float(cash),
                 clean_start,
+                norm_roll,
                 1 if notify_enabled else 0,
                 ts_created,
                 now,
@@ -767,11 +778,13 @@ def update_alert_monitor(
     name: str = '',
     cash: float = DEFAULT_ALERT_CASH,
     start: Optional[str] = None,
+    roll_mode: str = 'calendar',
     notify_enabled: bool = True,
     clear_snapshot: bool = False,
 ) -> Optional[dict]:
     now = time.time()
     clean_start = (start or '').strip() or None
+    norm_roll = normalize_roll_mode(roll_mode)
     with _write_tx() as conn:
         existing = conn.execute(
             'SELECT id FROM alert_monitors WHERE id=?', (monitor_id,),
@@ -781,7 +794,7 @@ def update_alert_monitor(
         if clear_snapshot:
             conn.execute(
                 'UPDATE alert_monitors SET name=?, strategy=?, symbols_json=?, params_json=?, '
-                'cash=?, start=?, notify_enabled=?, updated_at=?, last_snapshot_json=NULL, '
+                'cash=?, start=?, roll_mode=?, notify_enabled=?, updated_at=?, last_snapshot_json=NULL, '
                 'last_checked_at=NULL, last_error=NULL WHERE id=?',
                 (
                     (name or '').strip(),
@@ -790,6 +803,7 @@ def update_alert_monitor(
                     json.dumps(jsonable(params or {})),
                     float(cash),
                     clean_start,
+                    norm_roll,
                     1 if notify_enabled else 0,
                     now,
                     monitor_id,
@@ -798,7 +812,7 @@ def update_alert_monitor(
         else:
             conn.execute(
                 'UPDATE alert_monitors SET name=?, strategy=?, symbols_json=?, params_json=?, '
-                'cash=?, start=?, notify_enabled=?, updated_at=? WHERE id=?',
+                'cash=?, start=?, roll_mode=?, notify_enabled=?, updated_at=? WHERE id=?',
                 (
                     (name or '').strip(),
                     strategy,
@@ -806,6 +820,7 @@ def update_alert_monitor(
                     json.dumps(jsonable(params or {})),
                     float(cash),
                     clean_start,
+                    norm_roll,
                     1 if notify_enabled else 0,
                     now,
                     monitor_id,

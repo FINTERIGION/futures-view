@@ -101,6 +101,44 @@ def _find_or_format_contract(panel, sym: str, expiry: tuple[int, int], asof: _dt
     return f'{sym}{expiry[0] % 100:02d}{expiry[1]:02d}'
 
 
+def _pick_roll_target(
+    panel,
+    sym: str,
+    ref_exp: tuple[int, int],
+    cal_exp: tuple[int, int],
+    rule: dict,
+    last_i: Optional[int],
+    asof: _dt.date,
+) -> str:
+    """Choose the target roll contract for a calendar-deadline roll.
+
+    Under ``roll_mode='oi'``, mirrors ``build_oi_contract_map``'s hard deadline
+    rule by selecting the highest-OI strictly later valid main contract printed
+    on ``last_i`` (falling back to the calendar target when OI is unavailable).
+    """
+    if panel is not None and last_i is not None and getattr(panel, 'roll_mode', 'calendar') == 'oi':
+        main_months = set(rule['main_months'])
+        best_key = None
+        best_code = None
+        for code, cs in panel.contracts.items():
+            exp = parse_feed_expiry(code, asof)
+            if exp is None or exp[1] not in main_months or exp <= ref_exp or exp < cal_exp:
+                continue
+            row = cs.row_at(last_i)
+            if row is None:
+                continue
+            oi = float(row[5])
+            if not (math.isfinite(oi) and oi > 0):
+                continue
+            cand_key = (oi, -exp[0], -exp[1])
+            if best_key is None or cand_key > best_key:
+                best_key = cand_key
+                best_code = code
+        if best_code is not None:
+            return best_code
+    return _find_or_format_contract(panel, sym, cal_exp, asof)
+
+
 def _detect_roll(
     engine: Engine,
     sym: str,
@@ -170,7 +208,7 @@ def _detect_roll(
         next_exp = target_expiry(next_bd, rule['main_months'], rule['lead_months'])
         if next_exp == ref_exp:
             return None
-        to_contract = _find_or_format_contract(panel, sym, next_exp, asof)
+        to_contract = _pick_roll_target(panel, sym, ref_exp, next_exp, rule, last_i, asof)
         return {
             'status': 'due',
             'from_contract': ref_contract,
@@ -183,7 +221,7 @@ def _detect_roll(
         next_exp = target_expiry(due_date, rule['main_months'], rule['lead_months'])
         if next_exp == ref_exp:
             return None
-        to_contract = _find_or_format_contract(panel, sym, next_exp, asof)
+        to_contract = _pick_roll_target(panel, sym, ref_exp, next_exp, rule, last_i, asof)
         return {
             'status': 'upcoming',
             'from_contract': held,
@@ -369,9 +407,14 @@ def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
             ),
             'roll': roll_info,
         })
+    roll_mode = next(
+        (getattr(p, 'roll_mode', 'calendar') for p in engine.market.products.values()),
+        'calendar',
+    )
     return {
         'asof': asof.isoformat() if asof is not None else None,
         'blown_up': bool(engine.blown_up),
+        'roll_mode': roll_mode,
         'ref_cash': round(float(ref_cash), 2),
         'equity': round(float(equity), 2),
         'margin_used': round(float(margin_used), 2),

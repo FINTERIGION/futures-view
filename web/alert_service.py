@@ -19,6 +19,7 @@ from core.alert import DEFAULT_ALERT_CASH, run_alert_snapshot
 from core.params import validated_overrides
 from datafeed.data_update import DataUpdate
 from datafeed.products import get_product, normalize_symbol, require_products
+from datafeed.roll_calendar import normalize_roll_mode
 from strategies import load_registered_strategy
 
 from web import store
@@ -353,7 +354,11 @@ def run_alert_dispatch(
                 params = validated_overrides(strategy_cls, mon.get('params') or {})
                 mon_cash = float(mon.get('cash') if mon.get('cash') is not None else DEFAULT_ALERT_CASH)
                 mon_start = (mon.get('start') or '').strip() or ALERT_REPLAY_START
-                market = market_cache.get(symbols, mon_start, run_date)
+                mon_roll_mode = normalize_roll_mode(mon.get('roll_mode') or 'calendar')
+                if mon_roll_mode == 'calendar':
+                    market = market_cache.get(symbols, mon_start, run_date)
+                else:
+                    market = market_cache.get(symbols, mon_start, run_date, roll_mode=mon_roll_mode)
                 snapshot = run_alert_snapshot(market, strategy_cls, params, cash=mon_cash)
                 store.record_alert_monitor_result(mon['id'], snapshot=snapshot)
                 enriched_rows = [
@@ -367,6 +372,7 @@ def run_alert_dispatch(
                     'params': params,
                     'cash': mon_cash,
                     'start': mon.get('start') or None,
+                    'roll_mode': mon_roll_mode,
                     'ref_cash': snapshot.get('ref_cash'),
                     'equity': snapshot.get('equity'),
                     'margin_used': snapshot.get('margin_used'),
@@ -384,6 +390,7 @@ def run_alert_dispatch(
                     'name': mon.get('name') or '',
                     'strategy': mon['strategy'],
                     'params': mon.get('params') or {},
+                    'roll_mode': (mon.get('roll_mode') or 'calendar'),
                     'asof': None,
                     'blown_up': False,
                     'error': str(exc),

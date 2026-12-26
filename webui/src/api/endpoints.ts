@@ -164,6 +164,7 @@ export interface AlertPreviewParams {
   cash?: number
   start?: string
   end?: string
+  roll_mode?: RollMode
   monitor_id?: string
 }
 

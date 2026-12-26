@@ -84,19 +84,26 @@ def start_alert_preview(body: AlertPreviewRequest):
         mon_cash = float(mon.get('cash') if mon.get('cash') is not None else DEFAULT_ALERT_CASH)
         mon_start = (mon.get('start') or '').strip() or ALERT_REPLAY_START
         body_start = (body.start or '').strip() or ALERT_REPLAY_START
+        mon_roll = (mon.get('roll_mode') or 'calendar').strip().lower()
         return (
             mon['strategy'] == body.strategy
             and mon['symbols'] == symbols
             and (mon.get('params') or {}) == params
             and abs(mon_cash - float(body.cash)) < 1e-6
             and mon_start == body_start
+            and mon_roll == body.roll_mode
         )
 
     def run(job):
         job.message = 'Loading market data'
         try:
             # Both ends are filled by ``AlertPreviewRequest``'s validator.
-            market = market_cache.get(symbols, body.start or '', body.end or '')
+            if body.roll_mode == 'calendar':
+                market = market_cache.get(symbols, body.start or '', body.end or '')
+            else:
+                market = market_cache.get(
+                    symbols, body.start or '', body.end or '', roll_mode=body.roll_mode,
+                )
             job.progress = 0.3
             job.message = f'Previewing {strategy_cls.__name__}'
             snapshot = run_alert_snapshot(market, strategy_cls, params, cash=body.cash)
@@ -155,6 +162,7 @@ def import_monitors(body: AlertMonitorImportRequest):
                 params=params,
                 cash=item.cash,
                 start=item.start,
+                roll_mode=item.roll_mode,
                 notify_enabled=item.notify_enabled,
                 created_at=created_at,
             )
@@ -181,6 +189,7 @@ def create_monitor(body: AlertMonitorRequest):
         params=params,
         cash=body.cash,
         start=body.start,
+        roll_mode=body.roll_mode,
         notify_enabled=body.notify_enabled,
     )
     return jsonable(row)
@@ -199,12 +208,14 @@ def update_monitor(monitor_id: str, body: AlertMonitorRequest):
         raise HTTPException(status_code=422, detail=str(e)) from e
 
     existing_cash = float(existing.get('cash') if existing.get('cash') is not None else DEFAULT_ALERT_CASH)
+    existing_roll = (existing.get('roll_mode') or 'calendar').strip().lower()
     changed = (
         existing['strategy'] != body.strategy
         or existing['symbols'] != symbols
         or existing['params'] != params
         or abs(existing_cash - float(body.cash)) >= 1e-6
         or (existing.get('start') or None) != (body.start or None)
+        or existing_roll != body.roll_mode
     )
     row = store.update_alert_monitor(
         monitor_id,
@@ -214,6 +225,7 @@ def update_monitor(monitor_id: str, body: AlertMonitorRequest):
         params=params,
         cash=body.cash,
         start=body.start,
+        roll_mode=body.roll_mode,
         notify_enabled=body.notify_enabled,
         clear_snapshot=changed,
     )

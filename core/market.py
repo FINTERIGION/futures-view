@@ -47,6 +47,7 @@ class ProductPanel:
     contracts: Dict[str, ContractSeries]
     contract_by_bar: np.ndarray         # object[n_bars]; '' where no contract has a live print
     first_bar: int                      # bar index of the product's listing date
+    roll_mode: str = 'calendar'
     oi_roll_pending: Optional[dict] = None
     _derived_cache: Dict[tuple, Any] = field(default_factory=dict, repr=False, compare=False)
     _derived_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
@@ -179,5 +180,6 @@ def _build_panel(symbol: str, bundle: dict, calendar: pd.DatetimeIndex) -> Produ
         contracts=contracts,
         contract_by_bar=contract_by_bar,
         first_bar=first_bar,
+        roll_mode=bundle.get('roll_mode', 'calendar'),
         oi_roll_pending=bundle.get('oi_roll_pending'),
     )

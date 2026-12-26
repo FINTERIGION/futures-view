@@ -784,6 +784,7 @@ export interface AlertSymbolRow {
 export interface AlertSnapshot {
   asof: string | null
   blown_up: boolean
+  roll_mode?: RollMode
   ref_cash?: number
   equity?: number
   margin_used?: number
@@ -799,6 +800,7 @@ export interface AlertMonitor {
   params: Record<string, unknown>
   cash?: number
   start?: string | null
+  roll_mode?: RollMode
   notify_enabled: boolean
   created_at: number
   updated_at: number
@@ -814,6 +816,7 @@ export interface AlertMonitorInput {
   params?: Record<string, unknown>
   cash?: number
   start?: string | null
+  roll_mode?: RollMode
   notify_enabled?: boolean
 }
 
@@ -825,6 +828,7 @@ export interface AlertMonitorImportItem {
   params?: Record<string, unknown>
   cash?: number
   start?: string | null
+  roll_mode?: RollMode
   notify_enabled?: boolean
   created_at?: number
 }

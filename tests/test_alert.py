@@ -400,14 +400,53 @@ def test_roll_notices_for_due_upcoming_deferred_oi_and_closing():
 
     # 5) OI-driven causal roll triggered at final bar's close -> status='due' for next open.
     oi_mkt = _flat_market(2, price=1500.0, symbol='SA', contract='SA509', start='2025-06-10')
+    oi_mkt.products['SA'].roll_mode = 'oi'
     oi_mkt.products['SA'].oi_roll_pending = {'from_contract': 'SA509', 'to_contract': 'SA601'}
     oi_snap = run_alert_snapshot(oi_mkt, _TargetStrategy, {'script': {0: 1}})
+    assert oi_snap['roll_mode'] == 'oi'
     assert _row(oi_snap)['roll'] == {
         'status': 'due',
         'from_contract': 'SA509',
         'to_contract': 'SA601',
         'roll_date': '2025-06-12',
         'days_left': 0,
+    }
+
+    # 6) Hard calendar deadline under roll_mode='oi' picks the highest-OI later valid main contract.
+    oi_deadline_contracts = {
+        'SA509': {
+            0: (1500.0, 1505.0, 1495.0, 1500.0, 1500.0, 500.0, 100.0),
+            1: (1500.0, 1505.0, 1495.0, 1500.0, 1500.0, 500.0, 100.0),
+        },
+        'SA601': {
+            0: (1510.0, 1515.0, 1505.0, 1510.0, 1510.0, 120.0, 50.0),
+            1: (1510.0, 1515.0, 1505.0, 1510.0, 1510.0, 120.0, 50.0),
+        },
+        'SA605': {
+            0: (1520.0, 1525.0, 1515.0, 1520.0, 1520.0, 900.0, 200.0),
+            1: (1520.0, 1525.0, 1515.0, 1520.0, 1520.0, 900.0, 200.0),
+        },
+    }
+    oi_deadline_panel = build_panel(
+        'SA', 2,
+        weighted={
+            'open': [1500.0] * 2, 'high': [1505.0] * 2, 'low': [1495.0] * 2,
+            'close': [1500.0] * 2, 'settle': [1500.0] * 2,
+            'oi': [1000.0] * 2, 'volume': [200.0] * 2, 'session': [1.0] * 2,
+        },
+        contracts=oi_deadline_contracts,
+        contract_by_bar=['SA509', 'SA509'],
+    )
+    oi_deadline_panel.roll_mode = 'oi'
+    oi_deadline_mkt = build_market({'SA': oi_deadline_panel}, 2, start='2025-07-30')
+    oi_deadline_snap = run_alert_snapshot(oi_deadline_mkt, _TargetStrategy, {'script': {0: 1}})
+    assert oi_deadline_snap['roll_mode'] == 'oi'
+    assert _row(oi_deadline_snap)['roll'] == {
+        'status': 'due',
+        'from_contract': 'SA509',
+        'to_contract': 'SA605',
+        'roll_date': '2025-08-01',
+        'days_left': 1,
     }
 
 

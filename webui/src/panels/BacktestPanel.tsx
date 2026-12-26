@@ -351,6 +351,7 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
                   params: parsedParams.params,
                   cash: cashValid ? cash : undefined,
                   start: start || undefined,
+                  roll_mode: rollMode,
                 })
               }}
             >

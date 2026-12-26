@@ -75,6 +75,7 @@ function makeMonitor(partial: Partial<AlertMonitor> & Pick<AlertMonitor, 'id' | 
     params: {},
     cash: 100_000,
     start: null,
+    roll_mode: 'calendar',
     notify_enabled: true,
     created_at: 1,
     updated_at: 1,
@@ -130,6 +131,7 @@ beforeEach(() => {
       params: { ...(body.params ?? {}) },
       cash: body.cash ?? 100_000,
       start: body.start ?? null,
+      roll_mode: body.roll_mode ?? 'calendar',
       notify_enabled: body.notify_enabled ?? true,
     })
     serverMonitors = [created, ...serverMonitors]
@@ -145,6 +147,7 @@ beforeEach(() => {
       params: { ...(body.params ?? {}) },
       cash: body.cash ?? prev?.cash ?? 100_000,
       start: body.start !== undefined ? body.start : (prev?.start ?? null),
+      roll_mode: body.roll_mode ?? prev?.roll_mode ?? 'calendar',
       notify_enabled: body.notify_enabled ?? true,
     })
     serverMonitors = serverMonitors.map((m) => (m.id === id ? updated : m))
@@ -194,7 +197,7 @@ describe('saving and migrating signal monitors', () => {
     renderPanel()
 
     await user.click(await screen.findByRole('button', { name: 'New signal' }))
-    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('double_ma'))
+    await waitFor(() => expect(screen.getByLabelText('Strategy')).toHaveValue('double_ma'))
     expect(fieldInput('fast')).toHaveValue(8)
     expect(fieldInput('slow')).toHaveValue(30)
     expect(screen.getByText('SA')).toBeInTheDocument()
@@ -214,6 +217,7 @@ describe('saving and migrating signal monitors', () => {
         symbols: ['SA', 'CF'],
         params: { fast: 12, slow: 30 },
         cash: 100000,
+        roll_mode: 'calendar',
         monitor_id: 'm-1',
       }),
     )
@@ -237,7 +241,7 @@ describe('saving and migrating signal monitors', () => {
     localStorage.setItem('ft.universe', JSON.stringify([]))
     renderWorkspace(<AlertPanel />, { path: '/?tab=alerts' })
     await user.click(await screen.findByRole('button', { name: 'New signal' }))
-    await waitFor(() => expect(screen.getByRole('combobox')).toHaveValue('double_ma'))
+    await waitFor(() => expect(screen.getByLabelText('Strategy')).toHaveValue('double_ma'))
     expect(screen.getByRole('button', { name: 'Save & calculate' })).toBeDisabled()
   })
 })
@@ -493,5 +497,43 @@ describe('signal summaries, editing, deleting, and refreshing', () => {
     await waitFor(() =>
       expect(alertsApi.createMonitor).toHaveBeenCalledWith(expect.objectContaining({ cash: 250_000 })),
     )
+  })
+
+  it('supports configuring OI causal roll mode and preserves it on notification toggle', async () => {
+    const user = userEvent.setup()
+    renderPanel()
+
+    await user.click(await screen.findByRole('button', { name: 'New signal' }))
+    const rollSelect = await screen.findByLabelText('Roll mode')
+    expect(rollSelect).toHaveValue('calendar')
+    await user.selectOptions(rollSelect, 'oi')
+    expect(rollSelect).toHaveValue('oi')
+
+    await user.click(screen.getByRole('button', { name: 'Save & calculate' }))
+
+    await waitFor(() =>
+      expect(alertsApi.createMonitor).toHaveBeenCalledWith(expect.objectContaining({ roll_mode: 'oi' })),
+    )
+    await waitFor(() =>
+      expect(alertsApi.preview).toHaveBeenCalledWith(expect.objectContaining({ roll_mode: 'oi' })),
+    )
+
+    const row = entryRow('double_ma')
+    expect(row).toHaveTextContent('OI roll')
+    expect(screen.getByText('Open-interest overtake (causal)')).toBeInTheDocument()
+
+    // Toggling the notification bell must keep roll_mode='oi'.
+    const bellBtn = within(row).getByRole('button', { name: /Included in scheduled alerts/i })
+    await user.click(bellBtn)
+    await waitFor(() =>
+      expect(alertsApi.updateMonitor).toHaveBeenCalledWith(
+        'm-1',
+        expect.objectContaining({ roll_mode: 'oi', notify_enabled: false }),
+      ),
+    )
+
+    // Opening composer in edit mode loads the saved OI roll mode.
+    await user.click(within(row).getByRole('button', { name: 'Edit' }))
+    expect(await screen.findByLabelText('Roll mode')).toHaveValue('oi')
   })
 })

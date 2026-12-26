@@ -11,6 +11,7 @@ import type {
   AlertOperation,
   AlertSnapshot,
   AlertSymbolRow,
+  RollMode,
   StrategyInfo,
 } from '../api/types'
 import { Card } from '../components/Card'
@@ -250,6 +251,7 @@ export function AlertPanel() {
   const [draftUniverse, setDraftUniverse] = useState<string[]>([])
   const [draftCash, setDraftCash] = useState<number>(DEFAULT_ALERT_CASH)
   const [draftStart, setDraftStart] = useState<string>('')
+  const [draftRollMode, setDraftRollMode] = useState<RollMode>('calendar')
   const [paramDraft, setParamDraft] = useState<Record<string, string>>({})
   const [seededKey, setSeededKey] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -336,6 +338,7 @@ export function AlertPanel() {
           params: entry.params,
           cash: entry.cash ?? DEFAULT_ALERT_CASH,
           ...(entry.start ? { start: entry.start } : {}),
+          roll_mode: entry.roll_mode ?? 'calendar',
           monitor_id: entry.id,
         })
         alertPreviewStore.inflight = { cacheKey, entryId: entry.id, jobId: job_id, batch }
@@ -421,6 +424,7 @@ export function AlertPanel() {
       params: Record<string, unknown>
       cash: number
       start: string | null
+      roll_mode: RollMode
       notify_enabled: boolean
     }) => {
       const body = {
@@ -430,6 +434,7 @@ export function AlertPanel() {
         params: input.params,
         cash: input.cash,
         start: input.start,
+        roll_mode: input.roll_mode,
         notify_enabled: input.notify_enabled,
       }
       return input.editId
@@ -466,6 +471,7 @@ export function AlertPanel() {
         params: entry.params,
         cash: entry.cash ?? DEFAULT_ALERT_CASH,
         start: entry.start ?? null,
+        roll_mode: entry.roll_mode ?? 'calendar',
         notify_enabled: !entry.notify_enabled,
       }),
     onSuccess: (updated) => {
@@ -536,6 +542,7 @@ export function AlertPanel() {
     setDraftUniverse(mode === 'new' ? [...universe] : entry ? [...previewSymbols(entry, universe)] : [...universe])
     setDraftCash(entry?.cash ?? DEFAULT_ALERT_CASH)
     setDraftStart(entry?.start ?? '')
+    setDraftRollMode(entry?.roll_mode ?? 'calendar')
     setSeededKey(null)
     setSaveError(null)
   }
@@ -544,7 +551,7 @@ export function AlertPanel() {
   useEffect(() => {
     if (!alertPrefill || alertPrefill.seq === handledPrefillSeqRef.current) return
     handledPrefillSeqRef.current = alertPrefill.seq
-    const { strategy, symbols, params, cash: preCash, start: preStart } = alertPrefill.value
+    const { strategy, symbols, params, cash: preCash, start: preStart, roll_mode: preRollMode } = alertPrefill.value
     const info = strategies?.find((s) => s.key === strategy)
     setComposer({ mode: 'new', initialStrategy: strategy })
     setComposeSeq((n) => n + 1)
@@ -554,6 +561,7 @@ export function AlertPanel() {
     setDraftUniverse([...symbols])
     setDraftCash(preCash ?? DEFAULT_ALERT_CASH)
     setDraftStart(preStart ?? '')
+    setDraftRollMode(preRollMode ?? 'calendar')
     setSeededKey(null)
     setSaveError(null)
   }, [alertPrefill, strategies])
@@ -569,6 +577,7 @@ export function AlertPanel() {
       params: parsedParams.params,
       cash: draftCash,
       start: draftStart.trim() || null,
+      roll_mode: draftRollMode,
       notify_enabled: previous?.notify_enabled ?? true,
     })
   }
@@ -744,7 +753,20 @@ export function AlertPanel() {
   )
 
   const entryColumns: Column<AlertMonitor>[] = [
-    { key: 'strategy', header: t('common.strategy'), render: (r) => <strong className="alert-strategy">{r.strategy}</strong> },
+    {
+      key: 'strategy',
+      header: t('common.strategy'),
+      render: (r) => (
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <strong className="alert-strategy">{r.strategy}</strong>
+          {r.roll_mode === 'oi' && (
+            <span className="badge badge-neutral" title={t('backtest.rollModeOi')}>
+              {t('alerts.rollModeOiBadge')}
+            </span>
+          )}
+        </span>
+      ),
+    },
     {
       key: 'symbols',
       header: t('common.symbols'),
@@ -839,6 +861,9 @@ export function AlertPanel() {
           <span className="alert-params-summary" title={paramsOf(entry)}>
             {paramsOf(entry) || t('alerts.defaultParams')}
           </span>
+          <span className="badge badge-neutral">
+            {entry.roll_mode === 'oi' ? t('backtest.rollModeOi') : t('backtest.rollModeCalendar')}
+          </span>
           <div className="spacer" />
           {snap?.asof && <span className="field-hint">{t('alerts.asof', { date: snap.asof })}</span>}
           <button
@@ -850,6 +875,7 @@ export function AlertPanel() {
                 symbols: previewSymbols(entry, universe),
                 cash: entry.cash ?? DEFAULT_ALERT_CASH,
                 ...(entry.start ? { start: entry.start } : {}),
+                roll_mode: entry.roll_mode ?? 'calendar',
                 params: entry.params,
               })
             }
@@ -1024,6 +1050,17 @@ export function AlertPanel() {
                     onChange={(e) => setDraftStart(e.target.value)}
                   />
                   <p className="field-hint">{t('alerts.replayStartHint')}</p>
+                </div>
+                <div className="field field-wide">
+                  <label htmlFor="alert-composer-roll-mode">{t('backtest.rollMode')}</label>
+                  <select
+                    id="alert-composer-roll-mode"
+                    value={draftRollMode}
+                    onChange={(e) => setDraftRollMode(e.target.value as RollMode)}
+                  >
+                    <option value="calendar">{t('backtest.rollModeCalendar')}</option>
+                    <option value="oi">{t('backtest.rollModeOi')}</option>
+                  </select>
                 </div>
               </div>
             </div>

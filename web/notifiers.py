@@ -595,6 +595,8 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
         header = f'{mon_name} ({strategy})' if mon_name and mon_name != strategy else strategy
         if p_sum:
             header = f'{header} · {p_sum}'
+        if mon.get('roll_mode') == 'oi':
+            header = f'{header} · {"OI 因果换月" if zh else "OI roll"}'
         lines.append(f'📌 {bold(header)}')
 
         if mon.get('error'):

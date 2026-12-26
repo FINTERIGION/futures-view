@@ -35,6 +35,7 @@ export interface AlertPrefill {
   params: Record<string, unknown>
   cash?: number
   start?: string | null
+  roll_mode?: RollMode
 }
 
 export interface FactorPrefill {

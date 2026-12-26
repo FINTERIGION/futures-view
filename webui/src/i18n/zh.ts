@@ -302,6 +302,7 @@ export const zh: TranslationSchema = {
     rollDue: '明日换月 → {{to}}',
     rollUpcoming: '{{days}}天后换月 → {{to}}',
     rollSummaryCount: '换月 {{count}}',
+    rollModeOiBadge: 'OI 换月',
     distanceFromNextOpen: '距下一开盘 ±{{distance}}',
     deleteConfirm: '确定删除这条 {{strategy}} 提醒吗？',
     previewFailed: '无法计算这条信号监控',

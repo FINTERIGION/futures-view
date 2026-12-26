@@ -367,6 +367,7 @@ class AlertPreviewRequest(BaseModel):
     )
     start: Optional[str] = None
     end: Optional[str] = None
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
     monitor_id: Optional[str] = None
 
     @field_validator('start', 'end')
@@ -403,6 +404,7 @@ class AlertMonitorRequest(BaseModel):
         description='Reference account equity (CNY) used during alert replay.',
     )
     start: Optional[str] = None
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
     notify_enabled: bool = True
 
     @field_validator('start')
@@ -427,6 +429,7 @@ class AlertMonitorImportItem(BaseModel):
     params: Dict[str, object] = Field(default_factory=dict)
     cash: float = Field(default=DEFAULT_ALERT_CASH, gt=0, allow_inf_nan=False)
     start: Optional[str] = None
+    roll_mode: Literal['calendar', 'oi'] = 'calendar'
     notify_enabled: bool = True
     created_at: Optional[float] = Field(default=None, allow_inf_nan=False)
 

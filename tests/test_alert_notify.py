@@ -37,10 +37,13 @@ def isolated_env(tmp_path, monkeypatch):
 
     built = {}
 
-    def fake_get(symbols, start, end, update=False):
-        key = tuple(sorted(symbols))
+    def fake_get(symbols, start, end, update=False, roll_mode='calendar'):
+        key = (tuple(sorted(symbols)), roll_mode)
         if key not in built:
-            built[key] = build_trending_market(key)
+            mkt = build_trending_market(tuple(sorted(symbols)))
+            for panel in mkt.products.values():
+                panel.roll_mode = roll_mode
+            built[key] = mkt
         return built[key]
 
     monkeypatch.setattr(marketcache_module.cache, 'get', fake_get)
@@ -805,6 +808,7 @@ def test_monitor_cash_and_start_api_and_sqlite_schema_migration(client, tmp_path
     assert migrated is not None
     assert migrated['cash'] == pytest.approx(100_000.0)
     assert migrated['start'] is None
+    assert migrated['roll_mode'] == 'calendar'
 
     run_id = store_module.create_run(
         kind='backtest', strategy='DoubleMA', symbols=['SA'],
@@ -812,6 +816,95 @@ def test_monitor_cash_and_start_api_and_sqlite_schema_migration(client, tmp_path
     )
     run_row = store_module.get_run(run_id)
     assert run_row['config'] == {'roll_mode': 'oi', 'limit_lock_pct': 0.035}
+
+
+def test_monitor_roll_mode_crud_preview_dispatch_and_notifier(client, monkeypatch):
+    from web import marketcache
+
+    seen_roll_modes = []
+    real_get = marketcache.cache.get
+
+    def spy_get(symbols, start, end, update=False, roll_mode='calendar'):
+        seen_roll_modes.append(roll_mode)
+        return real_get(symbols, start, end, update=update, roll_mode=roll_mode)
+
+    monkeypatch.setattr(marketcache.cache, 'get', spy_get)
+
+    # Reject invalid roll_mode with 422.
+    bad = client.post('/api/alerts/monitors', json={
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'roll_mode': 'invalid_mode',
+    })
+    assert bad.status_code == 422
+
+    # Create monitor with OI causal roll mode.
+    r = client.post('/api/alerts/monitors', json={
+        'name': 'OI监控',
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'roll_mode': 'oi',
+        'notify_enabled': True,
+    })
+    assert r.status_code == 201, r.text
+    mon = r.json()
+    assert mon['roll_mode'] == 'oi'
+
+    # Preview with matching roll_mode='oi' loads OI market data and persists snapshot.
+    prev = client.post('/api/alerts/preview', json={
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'roll_mode': 'oi',
+        'monitor_id': mon['id'],
+    })
+    assert prev.status_code == 200, prev.text
+    job_id = prev.json()['job_id']
+    for _ in range(100):
+        st = client.get(f'/api/jobs/{job_id}').json()
+        if st['status'] in ('done', 'error'):
+            break
+        time.sleep(0.02)
+    assert st['status'] == 'done'
+    assert st['result']['roll_mode'] == 'oi'
+    assert seen_roll_modes[-1] == 'oi'
+    saved = store_module.get_alert_monitor(mon['id'])
+    assert saved is not None and saved['last_snapshot'] is not None
+
+    # Dispatch passes roll_mode='oi' and surfaces OI roll mode in formatted report text.
+    sent_payloads = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent_payloads.append(json.loads(request.content.decode('utf-8')))
+        return httpx.Response(200, json={'ok': True, 'result': {'message_id': 1}})
+
+    monkeypatch.setattr(notifiers, '_HTTP_TRANSPORT', httpx.MockTransport(handler))
+    store_module.create_notify_channel(
+        kind='telegram',
+        name='TG',
+        config={'bot_token': '123456:ABCDEF', 'chat_id': '777'},
+        enabled=True,
+    )
+    outcome = alert_service.run_alert_dispatch(
+        trigger='manual', update_data=False, monitor_ids=[mon['id']],
+    )
+    assert outcome['status'] == 'ok'
+    assert seen_roll_modes[-1] == 'oi'
+    assert 'OI 因果换月' in sent_payloads[-1]['text']
+
+    # Switching roll_mode to 'calendar' invalidates the cached snapshot.
+    upd = client.put(f"/api/alerts/monitors/{mon['id']}", json={
+        'name': 'OI监控',
+        'strategy': 'double_ma',
+        'symbols': ['SA'],
+        'params': {'fast_period': 5, 'slow_period': 20},
+        'roll_mode': 'calendar',
+        'notify_enabled': True,
+    })
+    assert upd.status_code == 200
+    assert upd.json()['roll_mode'] == 'calendar'
+    assert upd.json()['last_snapshot'] is None
 
 
 def test_notifier_blocks_alibaba_metadata_runtime_port_and_malicious_proxy(monkeypatch):

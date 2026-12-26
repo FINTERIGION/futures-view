@@ -300,6 +300,7 @@ export const en = {
     rollDue: 'Roll next open → {{to}}',
     rollUpcoming: 'Roll in {{days}}d → {{to}}',
     rollSummaryCount: 'Roll {{count}}',
+    rollModeOiBadge: 'OI roll',
     distanceFromNextOpen: 'next open ±{{distance}}',
     deleteConfirm: 'Delete this {{strategy}} alert?',
     previewFailed: 'Could not compute this signal monitor',
