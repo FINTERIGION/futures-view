@@ -1,5 +1,10 @@
 """RSI mean-reversion example strategy."""
 
+from __future__ import annotations
+
+import math
+
+import numpy as np
 import talib
 
 from .base import Int, Strategy
@@ -8,8 +13,10 @@ from .base import Int, Strategy
 class RsiMeanReversionStrategy(Strategy):
     """RSI mean-reversion strategy (example).
 
-    RSI < oversold -> go long; RSI > overbought -> go short; close when RSI
-    crosses back through the midline (50).
+    Computes RSI on the causal roll-adjusted close series
+    (``ctx.adjusted_ohlc``) so contract rolls never trigger false overbought
+    or oversold spikes. RSI < oversold -> go long; RSI > overbought -> go
+    short; close when RSI crosses back through the midline (50).
     """
 
     params = {'rsi_period': 14, 'oversold': 30, 'overbought': 70, 'lots': 1}
@@ -20,15 +27,23 @@ class RsiMeanReversionStrategy(Strategy):
     }
 
     def setup(self, ctx):
+        n_bars = len(ctx.dates)
         for sym in ctx.symbols:
-            ctx.add_indicator('rsi', sym, talib.RSI(ctx.close(sym), self.p['rsi_period']))
+            adj = ctx.adjusted_ohlc(sym)
+            idx = np.where(adj['valid'])[0]
+            rsi = np.full(n_bars, np.nan, dtype='float64')
+            if len(idx):
+                rsi[idx] = talib.RSI(adj['close'][idx], self.p['rsi_period'])
+            ctx.add_indicator('rsi', sym, rsi, allow_gaps=True)
 
     def on_bar(self, ctx):
         for sym in ctx.symbols:
             if not ctx.can_trade(sym):
                 continue
-            pos = ctx.position(sym)
             rsi_val = ctx.ind('rsi', sym)
+            if not math.isfinite(rsi_val):
+                continue
+            pos = ctx.position(sym)
             lots = self.p['lots']
 
             if pos == 0:

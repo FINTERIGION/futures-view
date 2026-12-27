@@ -27,7 +27,7 @@ python main.py backtest --symbols CF FG --start 2020-01-01 --end 2026-12-31 --st
 
 ## Execution Model
 
-Signals compute on `{SYMBOL}_weighted.csv`; orders fill on `{SYMBOL}.csv` against the calendar main contract. Each trading day executes four phases in order:
+Strategies typically compute price signals on causal roll-adjusted OHLC (`ctx.adjusted_ohlc`, built from `{SYMBOL}.csv`) alongside market-wide volume/OI from `{SYMBOL}_weighted.csv` (which also remains available for index-based strategies and charts); orders always fill on `{SYMBOL}.csv` against the active physical contract. Each trading day executes four phases in order:
 
 | Phase | Operations |
 | --- | --- |

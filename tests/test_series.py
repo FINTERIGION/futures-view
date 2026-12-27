@@ -149,6 +149,53 @@ def test_setup_and_bar_context_expose_execution_and_series_apis():
     assert observed['bar1_long'] == ('SA505', pytest.approx(102.0), pytest.approx(112.0), pytest.approx(102.0), pytest.approx(950.0))
 
 
+def test_bar_context_adjusted_bar_returns_adjusted_prices_total_flow_and_none_when_dark():
+    # Bar 0..1 on SA505 (100 -> 102), bar 2 dark (no print), bar 3..4 roll to SA509 (+50% level jump, +2%/bar).
+    old = {
+        0: (99.0, 101.0, 98.0, 100.0, 100.0, 5000.0, 1000.0),
+        1: (101.0, 103.0, 100.0, 102.0, 102.0, 5100.0, 1100.0),
+    }
+    new = {
+        1: (151.0, 154.0, 150.0, 153.0, 153.0, 2000.0, 300.0),
+        3: (154.0, 157.0, 153.0, 156.06, 156.06, 8000.0, 2000.0),
+        4: (157.0, 160.0, 156.0, 159.1812, 159.1812, 8200.0, 2100.0),
+    }
+    panel = build_panel(
+        'SA', 5,
+        weighted={
+            'open': [100.0] * 5, 'high': [101.0] * 5, 'low': [99.0] * 5,
+            'close': [100.0] * 5, 'settle': [100.0] * 5,
+            'oi': [10000.0, 11000.0, 11000.0, 12000.0, 13000.0],
+            'volume': [3000.0, 3100.0, 0.0, 3300.0, 3400.0],
+            'session': [1.0, 1.0, 0.0, 1.0, 1.0],
+        },
+        contracts={'SA505': old, 'SA509': new},
+        contract_by_bar=['SA505', 'SA505', '', 'SA509', 'SA509'],
+    )
+    observed = {}
+
+    class _AdjProbe(Strategy):
+        def setup(self, ctx):
+            observed['adj'] = ctx.adjusted_ohlc('SA')
+
+        def on_bar(self, ctx):
+            observed[ctx.i] = ctx.adjusted_bar('SA')
+
+    eng = Engine(build_market({'SA': panel}, 5), _AdjProbe(), initial_cash=100_000.0)
+    eng.run_backtest(SetupContext, BarContext)
+
+    assert observed[2] is None
+    assert observed[0].close == pytest.approx(100.0)
+    assert observed[0].volume == pytest.approx(3000.0)
+    assert observed[0].oi == pytest.approx(10000.0)
+    # Bar 3 rolls from SA505 to SA509 across a +50% level jump with a +2% within-contract move.
+    assert observed[3].close == pytest.approx(observed['adj']['close'][3])
+    assert observed[3].close == pytest.approx(102.0 * 1.02, rel=1e-12)
+    assert observed[4].close == pytest.approx(102.0 * 1.02 * 1.02, rel=1e-12)
+    assert observed[4].volume == pytest.approx(3400.0)
+    assert observed[4].oi == pytest.approx(13000.0)
+
+
 def test_data_manager_main_adj_eliminates_roll_jump_and_anchors_to_latest(tmp_path, monkeypatch):
     assert normalize_series_name('main_adj') == 'main_adj'
 

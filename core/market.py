@@ -64,8 +64,8 @@ class ProductPanel:
     def can_trade(self, i: int) -> bool:
         return self.is_listed(i) and self.has_session(i) and bool(self.active_contract(i))
 
-    def adjusted_ohlc(self, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
-        """Cached roll-adjusted OHLC dict; returns fresh copies so callers cannot mutate cache."""
+    def _adjusted_ohlc_cached(self, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
+        """Internal read-only cached roll-adjusted OHLC dict (do not mutate)."""
         key = ('adjusted_ohlc', anchor)
         with self._derived_lock:
             cached = self._derived_cache.get(key)
@@ -73,6 +73,11 @@ class ProductPanel:
             computed = _adjusted_ohlc(self, anchor=anchor)
             with self._derived_lock:
                 cached = self._derived_cache.setdefault(key, computed)
+        return cached
+
+    def adjusted_ohlc(self, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
+        """Cached roll-adjusted OHLC dict; returns fresh copies so callers cannot mutate cache."""
+        cached = self._adjusted_ohlc_cached(anchor=anchor)
         return {k: v.copy() for k, v in cached.items()}
 
     def carry(

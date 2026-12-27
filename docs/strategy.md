@@ -1,6 +1,6 @@
 # Writing a Strategy
 
-Strategies subclass `strategies.base.Strategy`, precompute indicators on the OI-weighted series in `setup`, and emit target or delta orders in `on_bar`.
+Strategies subclass `strategies.base.Strategy`, precompute indicators on the causal roll-adjusted series (`ctx.adjusted_ohlc`) in `setup`, and emit target or delta orders in `on_bar`. OI-weighted continuous data (`ctx.close` / `ctx.bar`) remains available for market-wide volume/OI or index-based strategies.
 
 ## Discovery & Naming
 
@@ -11,6 +11,7 @@ Strategies subclass `strategies.base.Strategy`, precompute indicators on the OI-
 ## Minimal Template
 
 ```python
+import numpy as np
 import talib
 from .base import Int, Strategy
 
@@ -20,18 +21,26 @@ class MyStrategy(Strategy):
     space = {'period': Int(5, 120)}
 
     def setup(self, ctx):
+        n_bars = len(ctx.dates)
         for sym in ctx.symbols:
-            ctx.add_indicator('sma', sym, talib.SMA(ctx.close(sym), self.p['period']))
+            adj = ctx.adjusted_ohlc(sym)
+            idx = np.where(adj['valid'])[0]
+            sma = np.full(n_bars, np.nan, dtype='float64')
+            if len(idx):
+                sma[idx] = talib.SMA(adj['close'][idx], self.p['period'])
+            ctx.add_indicator('sma', sym, sma, allow_gaps=True)
 
     def on_bar(self, ctx):
         for sym in ctx.symbols:
             if not ctx.can_trade(sym):
                 continue
+            bar = ctx.adjusted_bar(sym)
+            if bar is None:
+                continue
             pos = ctx.position(sym)
-            close = ctx.bar(sym).close
-            if pos == 0 and close > ctx.ind('sma', sym):
+            if pos == 0 and bar.close > ctx.ind('sma', sym):
                 ctx.set_target(sym, self.p['lots'])
-            elif pos > 0 and close < ctx.ind('sma', sym):
+            elif pos > 0 and bar.close < ctx.ind('sma', sym):
                 ctx.close(sym)
 ```
 
@@ -64,7 +73,8 @@ class MyStrategy(Strategy):
 | Attribute / Method | Return Type | Description |
 | --- | --- | --- |
 | `ctx.i` / `ctx.date` / `ctx.symbols` | `int` / `date` / `list[str]` | Current bar index, date, and universe symbols |
-| `ctx.bar(sym)` | `Bar` | Current weighted bar (`open, high, low, close, settle, volume, oi`) |
+| `ctx.bar(sym)` | `Bar` | Current OI-weighted bar (`open, high, low, close, settle, volume, oi`) |
+| `ctx.adjusted_bar(sym, *, anchor='first')` | `Bar \| None` | Current roll-adjusted bar (adjusted prices from `adjusted_ohlc`, total `volume`/`oi` from weighted series), or `None` if dark |
 | `ctx.ind(name, sym)` | `float` | Value of registered indicator `name` at `ctx.i` |
 | `ctx.can_trade(sym)` | `bool` | `True` if `sym` warmup is complete, listed, printed today, and its mapped contract is tradable |
 | `ctx.position(sym)` | `int` | Current settled net lots (signed; excludes deferred orders in flight) |
@@ -98,6 +108,8 @@ class MyStrategy(Strategy):
 ## Conventions
 
 - Always check `if not ctx.can_trade(sym): continue` before reading indicators or placing orders; orders placed during warmup are dropped and counted in `warmup_skips`.
+- Prefer `ctx.adjusted_ohlc(sym)` / `ctx.adjusted_bar(sym)` over weighted prices for signal indicators so contract rolls do not introduce basis drift; compact to `idx = np.where(adj['valid'])[0]` before calling TA-Lib and register with `allow_gaps=True`.
+- Convert adjusted price distances (such as ATR or swing ranges) back to real execution-contract units via `* adj['real_close'][idx] / close` before passing them to `set_stop(distance=...)` or `size_for_risk(...)`.
 - Prefer `ctx.set_target(sym, lots)` over `buy`/`sell` to avoid stacking duplicate signals across bars or deferred sessions.
-- Prefer `distance=` over `price=` for stops and targets so basis between the weighted series and execution contract does not skew trigger levels.
+- Prefer `distance=` over `price=` for stops and targets so basis between the signal series and execution contract does not skew trigger levels.
 - Include `'lots': 1` in `params` to support the CLI `--lots` flag.

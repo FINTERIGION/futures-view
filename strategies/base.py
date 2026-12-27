@@ -1,10 +1,12 @@
 """Strategy API: lifecycle base class plus the two context objects.
 
-See docs/strategy.md. Signals are computed from each product's
-OI-weighted continuous series (``SetupContext``/``BarContext`` accessors);
-fills happen on that day's calendar contract, resolved by the engine only at
-fill time -- strategy code never has to think about which physical contract
-an order lands on.
+See docs/strategy.md. Signals typically use each product's causal
+roll-adjusted continuous OHLC (``SetupContext.adjusted_ohlc`` /
+``BarContext.adjusted_bar``) alongside market-wide volume/OI from the
+OI-weighted series (which also remains available via ``ctx.close`` /
+``ctx.bar``). Fills happen on that day's active physical contract, resolved
+by the engine only at fill time -- strategy code never has to think about
+which physical contract an order lands on.
 """
 
 from __future__ import annotations
@@ -185,6 +187,26 @@ class BarContext:
             open=float(w['open'][i]), high=float(w['high'][i]), low=float(w['low'][i]),
             close=float(w['close'][i]), settle=float(w['settle'][i]),
             volume=float(w['volume'][i]), oi=float(w['oi'][i]),
+        )
+
+    def adjusted_bar(self, sym: str, *, anchor: str = 'first') -> Optional[Bar]:
+        """Today's roll-adjusted ``Bar`` (prices from ``adjusted_ohlc``, total
+        ``volume`` and ``oi`` from the OI-weighted series), or None if no
+        physical execution contract printed on this bar."""
+        panel = self._engine.market.products[sym]
+        adj = panel._adjusted_ohlc_cached(anchor=anchor)
+        i = self.i
+        if not bool(adj['valid'][i]):
+            return None
+        w = panel.weighted
+        return Bar(
+            open=float(adj['open'][i]),
+            high=float(adj['high'][i]),
+            low=float(adj['low'][i]),
+            close=float(adj['close'][i]),
+            settle=float(adj['settle'][i]),
+            volume=float(w['volume'][i]),
+            oi=float(w['oi'][i]),
         )
 
     def ind(self, name: str, sym: str) -> float:

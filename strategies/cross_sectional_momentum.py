@@ -80,13 +80,23 @@ class CrossSectionalMomentumStrategy(Strategy):
                 "lower min_universe.",
                 len(ctx.symbols), self.p['min_universe'],
             )
+        n_bars = len(ctx.dates)
         for sym in ctx.symbols:
-            close = ctx.close(sym)
-            ctx.add_indicator('mom', sym, _momentum(close, self.p['lookback'], self.p['skip']))
-            ctx.add_indicator(
-                'atr', sym,
-                talib.ATR(ctx.high(sym), ctx.low(sym), close, timeperiod=self.p['atr_period']),
-            )
+            adj = ctx.adjusted_ohlc(sym)
+            idx = np.where(adj['valid'])[0]
+            mom = np.full(n_bars, np.nan, dtype='float64')
+            atr_real = np.full(n_bars, np.nan, dtype='float64')
+            if len(idx):
+                high = adj['high'][idx]
+                low = adj['low'][idx]
+                close = adj['close'][idx]
+                mom[idx] = _momentum(close, self.p['lookback'], self.p['skip'])
+                atr = talib.ATR(high, low, close, timeperiod=self.p['atr_period'])
+                # Convert adjusted ATR back to real execution-contract price units for risk sizing.
+                with np.errstate(divide='ignore', invalid='ignore'):
+                    atr_real[idx] = np.where(close > 1e-12, atr * adj['real_close'][idx] / close, np.nan)
+            ctx.add_indicator('mom', sym, mom, allow_gaps=True)
+            ctx.add_indicator('atr', sym, atr_real, allow_gaps=True)
 
     def on_bar(self, ctx):
         if ctx.i < self._next_rebalance:
@@ -139,7 +149,7 @@ class CrossSectionalMomentumStrategy(Strategy):
             return 0
         self._selected_counts[sym] = self._selected_counts.get(sym, 0) + 1
         atr_value = ctx.ind('atr', sym)
-        if atr_value <= 0:
+        if not (np.isfinite(atr_value) and atr_value > 0):
             self._note_zero_lots(
                 sym, f'ATR={atr_value:.4g} is not positive',
                 'Check the ATR series for this product.',
