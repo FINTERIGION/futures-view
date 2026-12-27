@@ -148,6 +148,7 @@ export interface BacktestParams {
    * (web/schemas.py defaults this to `{}`). */
   params?: Record<string, unknown>
   roll_mode?: RollMode
+  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
 }

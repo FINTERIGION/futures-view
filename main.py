@@ -231,8 +231,9 @@ def cmd_backtest(args) -> dict:
     logger.info('  Strategy : %s  [%s -> %s]', strategy_name, args.start, args.end)
     logger.info('  Slippage : %s', 'off' if not args.slippage else f'{args.slippage:g} ticks')
     logger.info(
-        '  Execution: roll=%s  limit_lock=%s  min_volume=%s',
+        '  Execution: roll=%s  compound=%s  limit_lock=%s  min_volume=%s',
         args.roll_mode,
+        'on' if args.compound else 'off (fixed cash)',
         'off' if not args.limit_lock else f'{args.limit_lock * 100:.2f}%',
         'off' if not args.min_volume else f'{args.min_volume:g}',
     )
@@ -254,6 +255,7 @@ def cmd_backtest(args) -> dict:
         args.slippage,
         limit_lock_pct=args.limit_lock,
         min_volume=args.min_volume,
+        compound=args.compound,
     )
     result, metrics = outcome['result'], outcome['metrics']
 
@@ -834,6 +836,8 @@ def _add_data_args(p) -> None:
                     help='One-tick limit-up/down lock threshold in [0, 1) (default: 0, disabled; e.g. 0.035)')
     p.add_argument('--min-volume', type=_non_negative_volume, default=0.0,
                     help='Minimum contract session volume for non-reducing entries (default: 0, disabled)')
+    p.add_argument('--no-compound', dest='compound', action='store_false', default=True,
+                    help='Disable compounding and pin sizing/margin checks to initial --cash')
     p.add_argument('--update-data', action='store_true',
                     help='Refresh exchange data before running')
 

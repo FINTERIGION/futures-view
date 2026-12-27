@@ -712,8 +712,11 @@ def test_telegram_formats_capital_sizing_and_roll_reminders(monkeypatch):
     res_zh = provider.send('c1', 'TG', cfg, report, language='zh')
     assert res_zh.ok is True
     zh_text = seen[-1]['text']
-    assert '300,000' in zh_text
-    assert '312,400' in zh_text
+    assert '锁定资金：300,000' in zh_text
+    assert '45,000' in zh_text
+    assert '267,400' in zh_text
+    assert '模拟权益' not in zh_text
+    assert '312,400' not in zh_text
     assert '🔄 换月提醒' in zh_text
     assert 'SA509 → SA601' in zh_text
     assert '18,500' in zh_text
@@ -724,7 +727,8 @@ def test_telegram_formats_capital_sizing_and_roll_reminders(monkeypatch):
     en_text = seen[-1]['text']
     assert '🔄 Roll Reminders' in en_text
     assert 'SA509 → SA601' in en_text
-    assert '300,000' in en_text
+    assert 'Locked cash: 300,000' in en_text
+    assert 'Sim. equity' not in en_text
 
 
 def test_monitor_cash_and_start_api_and_sqlite_schema_migration(client, tmp_path):
@@ -892,6 +896,8 @@ def test_monitor_roll_mode_crud_preview_dispatch_and_notifier(client, monkeypatc
     assert outcome['status'] == 'ok'
     assert seen_roll_modes[-1] == 'oi'
     assert 'OI 因果换月' in sent_payloads[-1]['text']
+    assert '锁定资金：100,000' in sent_payloads[-1]['text']
+    assert '模拟权益' not in sent_payloads[-1]['text']
 
     # Switching roll_mode to 'calendar' invalidates the cached snapshot.
     upd = client.put(f"/api/alerts/monitors/{mon['id']}", json={

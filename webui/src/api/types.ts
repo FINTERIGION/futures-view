@@ -651,6 +651,7 @@ export interface TradeLog {
 
 export interface BacktestConfig {
   roll_mode?: RollMode
+  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
   mode?: FactorMode

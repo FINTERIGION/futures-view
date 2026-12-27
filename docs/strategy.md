@@ -83,7 +83,8 @@ class MyStrategy(Strategy):
 | `ctx.avg_entry(sym)` | `float \| None` | Weighted-average entry price on the currently held physical contract, or `None` when flat |
 | `ctx.last_mark(sym)` | `float \| None` | Latest settlement/fill mark of the currently held physical contract, or `None` when flat |
 | `ctx.real_bar(sym, contract=None)` | `Bar \| None` | Real-contract OHLCV `Bar` on `ctx.i` (defaults to held contract or active contract), or `None` if dark |
-| `ctx.equity` / `cash` / `margin_used` / `available` | `float` | Current mark-to-market account balances |
+| `ctx.equity` / `cash` / `margin_used` / `available` | `float` | Current mark-to-market account balances (pinned to `initial_cash` when `compound=False`) |
+| `ctx.sim_equity` / `ctx.compound` | `float` / `bool` | Unpinned cumulative simulated broker equity (`initial_cash + cumulative PnL`) and whether compounding is enabled (`False` in fixed-cash / alert mode) |
 | `ctx.queued_orders()` | `dict[str, int]` | Copy of `{symbol: lot_delta}` queued so far on this bar |
 | `ctx.set_target(sym, lots)` | `None` | Queue delta to reach `lots` net position (accounts for held position + `deferred` orders; idempotent per bar) |
 | `ctx.close(sym)` | `None` | Alias for `ctx.set_target(sym, 0)` |

@@ -2,13 +2,19 @@ import type { EChartsOption } from 'echarts'
 import { baseOption, categoryAxis, chartTokens, escapeHtml, sliderZoomStyle, valueAxis } from './theme'
 
 /** Compute running peak-to-trough drawdown percentage (<= 0) for an equity series. */
-export function computeDrawdownPct(equities: (number | null)[]): (number | null)[] {
+export function computeDrawdownPct(
+  equities: (number | null)[],
+  fixedBase?: number | null,
+): (number | null)[] {
   let peak = -Infinity
+  const base =
+    typeof fixedBase === 'number' && Number.isFinite(fixedBase) && fixedBase > 0 ? fixedBase : null
   return equities.map((v) => {
     if (v === null || !Number.isFinite(v)) return null
     if (v > peak) peak = v
-    if (peak <= 0) return 0
-    const dd = ((v - peak) / peak) * 100
+    const denom = base ?? peak
+    if (denom <= 0) return 0
+    const dd = ((v - peak) / denom) * 100
     return dd >= 0 ? 0 : Number(dd.toFixed(2))
   })
 }
@@ -30,7 +36,7 @@ export function equityDrawdownOption(
   dark: boolean,
   dates: string[],
   equities: (number | null)[],
-  opts: { showDrawdown: boolean; equityLabel: string; drawdownLabel: string },
+  opts: { showDrawdown: boolean; equityLabel: string; drawdownLabel: string; fixedBase?: number | null },
 ): EChartsOption {
   if (!opts.showDrawdown) {
     return lineSeriesOption(dark, dates, [{ name: opts.equityLabel, values: equities }], {
@@ -43,7 +49,7 @@ export function equityDrawdownOption(
   const { categorical, ink } = chartTokens(dark)
   const eqColor = categorical[0]
   const ddColor = dark ? '#f06a6a' : '#dc2626'
-  const drawdowns = computeDrawdownPct(equities)
+  const drawdowns = computeDrawdownPct(equities, opts.fixedBase)
   const nameCss = `font-size:12px;color:${ink.secondary};font-weight:400`
   const valueCss = `font-size:12px;color:${ink.primary};font-weight:600;font-variant-numeric:tabular-nums`
 

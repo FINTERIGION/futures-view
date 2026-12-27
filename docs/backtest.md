@@ -18,6 +18,7 @@ python main.py backtest --symbols CF FG --start 2020-01-01 --end 2026-12-31 --st
 | `--roll-mode` | `calendar \| oi` | `calendar` | Contract roll schedule: fixed calendar or causal OI overtake (`confirm_days=2` + calendar deadline) |
 | `--limit-lock` | `float in [0, 1)` | `0` | One-tick limit-up/down lock threshold (e.g. `0.035`); `0` disables the guard |
 | `--min-volume` | `float >= 0` | `0` | Minimum contract session volume for non-reducing entries (`0` disables; exits are never trapped) |
+| `--no-compound` | `flag` | `False` | Disable compounding and pin position sizing, affordability, and margin checks to initial `--cash` |
 | `--lots` | `int` | `1` | Override `params['lots']` |
 | `--param` | `NAME=VALUE` | — | Override strategy parameter (repeatable; casts `int` → `float` → `bool` → `str`) |
 | `--update-data` | `flag` | `False` | Run data sync before backtest |
@@ -53,6 +54,7 @@ Strategies typically compute price signals on causal roll-adjusted OHLC (`ctx.ad
 - **Close-today commission (平今手续费)**: Products declaring optional `close_today_rate` or `close_today_per_lot` in `datafeed/products.json` automatically apply that fee (including `0.0` for free close-today) to lots opened and closed on the same bar.
 - **Limit-lock guard (`--limit-lock`, default OFF `0`)**: When enabled (`> 0`), bars with zero OHLC range and directional move vs. previous settle `>= limit_lock_pct` block same-direction fills (defers signal orders, delays rolls, holds intrabar stops/TPs, skips locked liquidation legs) and record `limit_blocks` (`n_limit_blocks`). Opposite-direction fills remain allowed.
 - **Liquidity floor (`--min-volume`, default OFF `0`)**: When enabled (`> 0`), non-reducing entries on contracts with session `volume < min_volume` are skipped and recorded in `liquidity_skips` (`n_liquidity_skips`). Risk-reducing closes are never blocked.
+- **Non-compounding / fixed-cash mode (`--no-compound`, default compounding ON)**: When passed (`compound=False`), `BarContext.equity` and `OPEN` margin checks pin to `initial_cash` while `Broker` preserves the unpinned cumulative P&L ledger (`BarContext.sim_equity`, `reconciliation_drift == 0`). At `SETTLE`, only open positions whose unrealized loss breaches `initial_cash` liquidate, and historical cumulative dips never halt replay with `blown_up = True`. Metrics (`total_return`, simple `annualized_return`, `max_drawdown`, `capital_exposure`, `turnover`) are normalized to `initial_cash`.
 - **Account blow-up**: If `equity <= 0` after `SETTLE` forced liquidation, remaining bars are skipped and `blown_up = True`.
 - **Slippage**: Applied as `slippage * tick_size` against market-style fills (open orders, both legs of a roll, triggered stops, forced liquidations). Take-profit fills are unslipped.
 

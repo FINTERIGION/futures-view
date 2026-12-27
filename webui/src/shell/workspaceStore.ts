@@ -24,6 +24,7 @@ export interface BacktestPrefill {
   cash?: number
   slippage?: number
   roll_mode?: RollMode
+  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
   params: Record<string, unknown>

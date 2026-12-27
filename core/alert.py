@@ -356,7 +356,9 @@ def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
         last_i = engine.market.n_bars - 1
         asof = _as_date(engine.market.dates[last_i])
 
-    equity, margin_used, available = engine.broker.valuation()
+    _, margin_used, _ = engine.broker.valuation()
+    locked = round(float(ref_cash), 2)
+    eff_available = round(float(ref_cash) - float(margin_used), 2)
 
     rows = []
     for sym in engine.symbols:
@@ -415,10 +417,10 @@ def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
         'asof': asof.isoformat() if asof is not None else None,
         'blown_up': bool(engine.blown_up),
         'roll_mode': roll_mode,
-        'ref_cash': round(float(ref_cash), 2),
-        'equity': round(float(equity), 2),
+        'ref_cash': locked,
+        'equity': locked,
         'margin_used': round(float(margin_used), 2),
-        'available': round(float(available), 2),
+        'available': eff_available,
         'symbols': rows,
     }
 
@@ -431,13 +433,20 @@ def run_alert_snapshot(
     cash: float = DEFAULT_ALERT_CASH,
     slippage: float = 0.0,
 ) -> dict:
-    """Replay ``strategy_cls`` over ``market`` under ``cash`` and return the
-    last-bar alert snapshot (including suggested lots, margin, and roll notices).
+    """Replay ``strategy_cls`` over ``market`` with sizing pinned to ``cash``
+    (``compound=False``) and return the last-bar alert snapshot (suggested lots,
+    locked capital, margin, available cash, brackets, and roll notices).
     """
     ref_cash = float(cash)
     if not math.isfinite(ref_cash) or ref_cash <= 0:
         raise ValueError(f'cash must be a finite number > 0, got {cash!r}')
     strategy = strategy_cls(**params)
-    engine = Engine(market, strategy, initial_cash=ref_cash, slippage=float(slippage))
+    engine = Engine(
+        market,
+        strategy,
+        initial_cash=ref_cash,
+        slippage=float(slippage),
+        compound=False,
+    )
     engine.run_backtest(SetupContext, BarContext)
     return _snapshot_from_engine(engine, ref_cash)

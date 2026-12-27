@@ -108,6 +108,10 @@ class BacktestRequest(BaseModel):
         default=0.0, ge=0.0, allow_inf_nan=False,
         description='Minimum execution-contract session volume required for non-reducing entries; 0 disables.',
     )
+    compound: bool = Field(
+        default=True,
+        description='True compounds sizing with simulated equity; False pins sizing and margin checks to initial cash.',
+    )
 
     @field_validator('start', 'end')
     @classmethod

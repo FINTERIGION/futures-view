@@ -72,6 +72,7 @@ def start_backtest(body: BacktestRequest):
 
     run_config = {
         'roll_mode': body.roll_mode,
+        'compound': body.compound,
         'limit_lock_pct': body.limit_lock_pct,
         'min_volume': body.min_volume,
     }
@@ -103,6 +104,7 @@ def start_backtest(body: BacktestRequest):
             body.slippage,
             limit_lock_pct=body.limit_lock_pct,
             min_volume=body.min_volume,
+            compound=body.compound,
         )
         if job.cancel_requested:
             store.finish_run(run_id, status='cancelled')

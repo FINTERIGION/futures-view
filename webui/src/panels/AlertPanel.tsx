@@ -876,6 +876,7 @@ export function AlertPanel() {
                 cash: entry.cash ?? DEFAULT_ALERT_CASH,
                 ...(entry.start ? { start: entry.start } : {}),
                 roll_mode: entry.roll_mode ?? 'calendar',
+                compound: false,
                 params: entry.params,
               })
             }
@@ -896,15 +897,9 @@ export function AlertPanel() {
         {snap && snap.ref_cash != null && (
           <div className="alert-capital-strip">
             <span>
-              {t('alerts.refCash')}
+              {t('alerts.lockedCash')}
               <strong className="num">{formatMoney(snap.ref_cash)}</strong>
             </span>
-            {snap.equity != null && (
-              <span>
-                {t('alerts.simEquity')}
-                <strong className="num">{formatMoney(snap.equity)}</strong>
-              </span>
-            )}
             {snap.margin_used != null && (
               <span>
                 {t('alerts.marginUsed')}
@@ -1040,6 +1035,7 @@ export function AlertPanel() {
                     onChange={(e) => setDraftCash(e.target.value === '' ? Number.NaN : Number(e.target.value))}
                   />
                   {!draftCashValid && <div className="field-error">{t('common.cashNotPositive')}</div>}
+                  {draftCashValid && <p className="field-hint">{t('alerts.refCashHint')}</p>}
                 </div>
                 <div className="field">
                   <label htmlFor="alert-composer-start">{t('alerts.replayStart')}</label>

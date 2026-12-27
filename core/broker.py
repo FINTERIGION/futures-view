@@ -224,6 +224,7 @@ class Broker:
         price: float,
         *,
         bar_index: Optional[int] = None,
+        reference_equity: Optional[float] = None,
     ) -> bool:
         """Whether filling ``size`` lots at ``price`` leaves the account solvent.
 
@@ -238,6 +239,7 @@ class Broker:
         insolvency, so neither is something the account can decline.
         """
         equity, margin_used, _ = self.valuation()
+        base_equity = equity if reference_equity is None else float(reference_equity)
         pos = self.positions.get((symbol, contract))
         held = pos.size if pos is not None else 0
         after_size = held + size
@@ -255,7 +257,7 @@ class Broker:
         gap_pnl = (price - pos.last_mark) * held * mult if pos is not None else 0.0
         ct_lots = self._close_today_lots(pos, size, bar_index)
         comm = self.commission(symbol, abs(size), price, close_today_lots=ct_lots)
-        est_equity = equity + gap_pnl - comm
+        est_equity = base_equity + gap_pnl - comm
         return est_equity - after >= 0
 
     def force_liquidate(

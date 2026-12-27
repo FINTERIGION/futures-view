@@ -41,6 +41,7 @@ class Engine:
         slippage: float = 0.0,
         limit_lock_pct: float = 0.0,
         min_volume: float = 0.0,
+        compound: bool = True,
     ):
         self.market = market
         self.symbols = market.symbols
@@ -57,6 +58,16 @@ class Engine:
         if not math.isfinite(min_vol) or min_vol < 0.0:
             raise ValueError(f'min_volume must be finite >= 0, got {min_volume!r}')
         self.min_volume = min_vol
+        self.compound = bool(compound)
+        if not self.compound:
+            ic = float(initial_cash)
+            if not math.isfinite(ic) or ic <= 0.0:
+                raise ValueError(
+                    f'initial_cash must be finite > 0 when compound=False, got {initial_cash!r}'
+                )
+            self._pinned_equity: Optional[float] = ic
+        else:
+            self._pinned_equity = None
 
         self.broker = Broker(initial_cash)
         self.ledger = Ledger()
@@ -567,7 +578,9 @@ class Engine:
                     self._clear_unbound_price_specs(sym)
                 return True
         price = self._slipped(float(row[0]), size, sym)
-        if not self.broker.can_afford(sym, contract, size, price, bar_index=i):
+        if not self.broker.can_afford(
+            sym, contract, size, price, bar_index=i, reference_equity=self._pinned_equity,
+        ):
             if is_reversal:
                 close_part = -held
                 open_part = held + size
@@ -592,7 +605,13 @@ class Engine:
         it will ask again next bar, off a fresh signal -- which is also what a
         real rejection leaves you doing.
         """
-        equity, margin_used, available = self.broker.valuation()
+        sim_equity, margin_used, sim_available = self.broker.valuation()
+        equity = self._pinned_equity if self._pinned_equity is not None else sim_equity
+        available = (
+            self._pinned_equity - margin_used
+            if self._pinned_equity is not None
+            else sim_available
+        )
         self.rejections.append({
             'date': date, 'bar_index': i, 'symbol': sym, 'contract': contract,
             'size': size, 'price': price, 'equity': equity,
@@ -948,7 +967,13 @@ class Engine:
     def _settle_phase(self, i: int, date: Date) -> None:
         lookup = self.settle_lookup(i)
         equity, margin_used, available = self.broker.mark_to_market(lookup)
-        if available < 0 and self.broker.positions:
+        if self._pinned_equity is not None:
+            unrealized_pnl = equity - self.broker.cash
+            eff_available = self._pinned_equity + min(0.0, unrealized_pnl) - margin_used
+        else:
+            eff_available = available
+
+        if eff_available < 0 and self.broker.positions:
             # A margin call closes at market, so it pays slippage like any
             # other market order. Limit-locked legs cannot be exited today.
             def _can_liq(sym: str, contract: str, size: int) -> bool:
@@ -989,8 +1014,10 @@ class Engine:
 
         # Insolvent even after the forced liquidation had its chance. Every bar
         # after this one would be fiction -- positions opened on capital that
-        # does not exist -- so the run stops here and says so.
-        if equity <= 0 and not self.blown_up:
+        # does not exist -- so the run stops here and says so. When
+        # ``compound=False``, each session is re-anchored to ``initial_cash``,
+        # so historical cumulative P&L dips never permanently halt replay.
+        if self._pinned_equity is None and equity <= 0 and not self.blown_up:
             self.blown_up = True
             self.blown_up_date = date
             self.blown_up_bar = i
@@ -1005,11 +1032,17 @@ class Engine:
             return
 
         prev = self._prev_equity
-        daily_return = (equity - prev) / prev if prev else 0.0
+        denom = self._pinned_equity if self._pinned_equity is not None else prev
+        daily_return = (equity - prev) / denom if denom else 0.0
+        rec_available = (
+            self._pinned_equity - margin_used
+            if self._pinned_equity is not None
+            else available
+        )
         position = {sym: self.broker.net_position(sym) for sym in self.symbols}
         self.equity_records.append({
             'date': date, 'equity': equity, 'position': position,
-            'daily_return': daily_return, 'margin_used': margin_used, 'available': available,
+            'daily_return': daily_return, 'margin_used': margin_used, 'available': rec_available,
         })
         self._prev_equity = equity
 

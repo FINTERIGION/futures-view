@@ -29,6 +29,7 @@ def run_single_backtest(
     *,
     limit_lock_pct: float = 0.0,
     min_volume: float = 0.0,
+    compound: bool = True,
 ) -> dict:
     """Run one backtest with no side effects (no plotting, no file writes).
 
@@ -42,6 +43,7 @@ def run_single_backtest(
         slippage=slippage,
         limit_lock_pct=limit_lock_pct,
         min_volume=min_volume,
+        compound=compound,
     )
     result = engine.run_backtest(SetupContext, BarContext)
     metrics = compute_metrics(
@@ -51,5 +53,6 @@ def run_single_backtest(
         blown_up=result['blown_up'],
         limit_block_count=len(result['limit_blocks']),
         liquidity_skip_count=len(result['liquidity_skips']),
+        compound=engine.compound,
     )
     return {'result': result, 'metrics': metrics}

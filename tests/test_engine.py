@@ -1568,6 +1568,111 @@ def test_delayed_roll_from_limit_lock_defers_adds_instead_of_expanding_old_contr
     assert eng.broker.net_position('SA') == 2
 
 
+def test_engine_no_compound_pins_sizing_and_margin_while_preserving_ledger_reconciliation():
+    """Engine(..., compound=False) pins ctx.equity, ctx.available, and OPEN
+    can_afford checks to initial_cash while keeping Broker's real cumulative PnL
+    book intact (ctx.sim_equity, reconciliation_drift == 0)."""
+    from core.metrics import compute_metrics
+
+    # SA multiplier=20, margin_rate=0.11 -> at 1000 price, 1 lot margin = 2,200.
+    # Bar 0 price 1000, bar 1 open 1000 (fill +1), bar 2 open 6000 (close +1 -> +100k profit),
+    # bar 3 open 6000 (try opening 10 lots -> needs 132k margin > 50k initial_cash -> rejected).
+    seen_eq = []
+    seen_sim_eq = []
+    seen_avail = []
+    seen_compound = []
+
+    class _PinProbe(Strategy):
+        def setup(self, ctx):
+            pass
+
+        def on_bar(self, ctx):
+            seen_eq.append(ctx.equity)
+            seen_sim_eq.append(ctx.sim_equity)
+            seen_avail.append(ctx.available)
+            seen_compound.append(ctx.compound)
+            if ctx.i == 0:
+                ctx.set_target('SA', 1)
+            elif ctx.i == 1:
+                ctx.set_target('SA', 0)
+            elif ctx.i == 2:
+                # Try opening 10 lots at 6000 (margin = 10 * 6000 * 20 * 0.11 = 132,000 > 50,000).
+                # Even though sim_equity > 150k, compound=False must reject this oversized order.
+                ctx.set_target('SA', 10)
+
+    prices2 = [1000.0, 1000.0, 6000.0, 6000.0]
+    rows2 = {i: (p, p, p, p, p, 100.0, 500.0) for i, p in enumerate(prices2)}
+    panel2 = build_panel(
+        'SA', len(prices2),
+        weighted={'session': [1.0] * len(prices2), 'close': prices2, 'settle': prices2},
+        contracts={'SA509': rows2},
+        contract_by_bar=['SA509'] * len(prices2),
+    )
+
+    eng = Engine(
+        build_market({'SA': panel2}, len(prices2)),
+        _PinProbe(),
+        initial_cash=50_000.0,
+        slippage=0.0,
+        compound=False,
+    )
+    res = eng.run_backtest(SetupContext, BarContext)
+    assert all(e == pytest.approx(50_000.0) for e in seen_eq)
+    assert all(c is False for c in seen_compound)
+    assert seen_sim_eq[-1] > 140_000.0          # cumulative profit preserved
+    assert seen_avail[0] == pytest.approx(50_000.0)
+    assert len(res['rejections']) == 1          # 132k margin rejected against 50k fixed cash
+    assert res['rejections'][0]['equity'] == pytest.approx(50_000.0)
+    assert res['blown_up'] is False
+
+    metrics = compute_metrics(
+        res['equity_records'], res['trade_logs'], 50_000.0,
+        rejected_count=len(res['rejections']),
+        compound=eng.compound,
+    )
+    assert metrics['reconciliation_drift'] == pytest.approx(0.0, abs=1e-2)
+    assert metrics['final_equity'] > 140_000.0
+
+
+def test_engine_no_compound_never_halts_on_historical_loss_but_liquidates_open_blowup():
+    """With compound=False, an open position whose unrealized loss exceeds
+    initial_cash still force-liquidates at SETTLE, yet the engine does not set
+    blown_up=True so subsequent bars keep replaying on the fixed capital."""
+    # SA mult=20, margin_rate=0.11. Entry at 3000 (1 lot margin=6,600),
+    # drops to 500 on bar 2 -> unrealized loss = -50,000 -> 50k + (-50k) - margin < 0 -> liquidate.
+    # Bar 3 recovers and strategy can still trade on the fresh 50k fixed capital.
+    prices = [3000.0, 3000.0, 500.0, 500.0, 500.0]
+    rows = {i: (p, p, p, p, p, 100.0, 500.0) for i, p in enumerate(prices)}
+    panel = build_panel(
+        'SA', len(prices),
+        weighted={'session': [1.0] * len(prices), 'close': prices, 'settle': prices},
+        contracts={'SA509': rows},
+        contract_by_bar=['SA509'] * len(prices),
+    )
+
+    class _Reenter(Strategy):
+        def setup(self, ctx):
+            pass
+
+        def on_bar(self, ctx):
+            if ctx.i in (0, 3):
+                ctx.set_target('SA', 1)
+
+    eng = Engine(
+        build_market({'SA': panel}, len(prices)),
+        _Reenter(),
+        initial_cash=50_000.0,
+        slippage=0.0,
+        compound=False,
+    )
+    res = eng.run_backtest(SetupContext, BarContext)
+    assert res['liquidation_count'] == 1
+    assert res['blown_up'] is False
+    assert eng.broker.net_position('SA') == 1    # re-entered cleanly on bar 4 despite bar-2 wipeout
+    assert len(res['equity_records']) == len(prices)
+
+
+
 
 
 

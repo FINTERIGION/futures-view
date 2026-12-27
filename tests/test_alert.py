@@ -450,3 +450,33 @@ def test_roll_notices_for_due_upcoming_deferred_oi_and_closing():
     }
 
 
+def test_alert_snapshot_locks_reference_cash_regardless_of_historical_pnl():
+    """Signal monitor snapshots always lock sizing, reported equity, and available
+    margin to ref_cash (compound=False) even after a huge historical gain."""
+    # SA mult=20 -> +1 lot from 1000 to 6000 earns +100,000 realized profit.
+    mkt = _price_market([1000.0, 1000.0, 6000.0, 6000.0], symbol='SA', contract='SA509')
+
+    class _WinThenSize(Strategy):
+        def setup(self, ctx):
+            pass
+
+        def on_bar(self, ctx):
+            if ctx.i == 0:
+                ctx.set_target('SA', 1)
+            elif ctx.i == 1:
+                ctx.set_target('SA', 0)
+            elif ctx.i == 3:
+                # 1 lot per 50k of ctx.equity.
+                ctx.set_target('SA', max(1, int(ctx.equity // 50_000)))
+
+    snap = run_alert_snapshot(mkt, _WinThenSize, {}, cash=50_000.0)
+    assert 'pin_live_equity' not in snap
+    assert 'live_equity' not in snap
+    assert snap['ref_cash'] == pytest.approx(50_000.0)
+    assert snap['equity'] == pytest.approx(50_000.0)
+    assert snap['available'] == pytest.approx(50_000.0 - snap['margin_used'])
+    assert _row(snap)['delta_lots'] == 1
+    assert _row(snap)['target_lots'] == 1
+
+
+

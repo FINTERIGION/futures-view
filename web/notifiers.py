@@ -619,18 +619,18 @@ def format_report_text(report: dict, *, language: str = 'zh', use_html: bool = F
         if mon.get('ref_cash') is not None:
             cap_parts = []
             if zh:
-                cap_parts.append(f'参考资金：{_format_money(mon.get("ref_cash"))}')
-                if mon.get('equity') is not None:
-                    cap_parts.append(f'模拟权益：{_format_money(mon.get("equity"))}')
+                cap_parts.append(f'锁定资金：{_format_money(mon.get("ref_cash"))}')
                 if mon.get('margin_used') is not None:
                     cap_parts.append(f'保证金：{_format_money(mon.get("margin_used"))}')
+                if mon.get('available') is not None:
+                    cap_parts.append(f'可用：{_format_money(mon.get("available"))}')
                 lines.append(esc(' ｜ '.join(cap_parts)))
             else:
-                cap_parts.append(f'Ref cash: {_format_money(mon.get("ref_cash"))}')
-                if mon.get('equity') is not None:
-                    cap_parts.append(f'Equity: {_format_money(mon.get("equity"))}')
+                cap_parts.append(f'Locked cash: {_format_money(mon.get("ref_cash"))}')
                 if mon.get('margin_used') is not None:
                     cap_parts.append(f'Margin: {_format_money(mon.get("margin_used"))}')
+                if mon.get('available') is not None:
+                    cap_parts.append(f'Available: {_format_money(mon.get("available"))}')
                 lines.append(esc(' | '.join(cap_parts)))
 
         if mon.get('blown_up'):
@@ -883,8 +883,9 @@ class NotificationProvider(abc.ABC):
                     'strategy': 'double_ma',
                     'params': {'fast': 10, 'slow': 30},
                     'ref_cash': 100000.0,
-                    'equity': 104250.0,
+                    'equity': 100000.0,
                     'margin_used': 10565.0,
+                    'available': 89435.0,
                     'asof': now_iso[:10],
                     'blown_up': False,
                     'error': None,

@@ -277,14 +277,32 @@ class BarContext:
 
     def _valuation(self):
         lookup = self._engine.settle_lookup(self.i)
-        return self._engine.broker.mark_to_market(lookup)
+        sim_eq, margin_used, sim_avail = self._engine.broker.mark_to_market(lookup)
+        pinned = self._engine._pinned_equity
+        if pinned is not None:
+            return pinned, margin_used, pinned - margin_used, sim_eq
+        return sim_eq, margin_used, sim_avail, sim_eq
 
     @property
     def equity(self) -> float:
         return self._valuation()[0]
 
     @property
+    def sim_equity(self) -> float:
+        """Unpinned cumulative simulated broker equity (initial_cash + cumulative PnL)."""
+        return self._valuation()[3]
+
+    @property
+    def compound(self) -> bool:
+        """True when sizing equity compounds with P&L; False when pinned to initial_cash."""
+        return self._engine.compound
+
+    @property
     def cash(self) -> float:
+        pinned = self._engine._pinned_equity
+        if pinned is not None:
+            sim_eq = self._valuation()[3]
+            return pinned - (sim_eq - self._engine.broker.cash)
         return self._engine.broker.cash
 
     @property
