@@ -555,4 +555,56 @@ describe('contract series switcher, indicator search, and direct download', () =
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Hide factor' })).toBeNull())
     expect(screen.getByTestId('chart')).toHaveAttribute('data-panes', '2')
   })
+
+  it('propagates roll_mode from an active OI-rolled backtest run to bars, roll, and indicator fetches', async () => {
+    localStorage.setItem('ft.indicators', JSON.stringify(['rsi']))
+    vi.mocked(productsApi.bars).mockResolvedValue(EMPTY_BARS)
+    vi.mocked(productsApi.roll).mockResolvedValue({ symbol: 'SA', roll: [] })
+    vi.mocked(indicatorsApi.values).mockResolvedValue({
+      symbol: 'SA',
+      indicator: 'rsi',
+      params: { period: 14 },
+      dates: [],
+      outputs: { rsi: { values: [], valid_from: null } },
+    })
+    vi.mocked(runsApi.get).mockResolvedValue({
+      id: 'bt-oi',
+      kind: 'backtest',
+      created_at: 1700000000,
+      strategy: 'DoubleMaStrategy',
+      symbols: ['SA'],
+      start: '2024-01-02',
+      end: '2024-06-03',
+      cash: 100000,
+      slippage: 0,
+      status: 'done',
+      params: {},
+      config: { roll_mode: 'oi', limit_lock_pct: 0, min_volume: 0 },
+      metrics: {},
+      error: null,
+      equity_records: [],
+      trade_logs: [],
+      deferred: {},
+      symbols_with_price: ['SA'],
+    })
+    vi.mocked(runsApi.price).mockResolvedValue({
+      symbol: 'SA',
+      dates: [],
+      open: [],
+      high: [],
+      low: [],
+      close: [],
+      volume: [],
+      oi: [],
+      signals: [],
+    })
+
+    renderWorkspace(<ChartWorkspace />, { path: '/?symbol=SA&run=bt-oi' })
+
+    await waitFor(() => {
+      expect(productsApi.bars).toHaveBeenCalledWith('SA', undefined, undefined, 'weighted', 'oi')
+      expect(productsApi.roll).toHaveBeenCalledWith('SA', undefined, undefined, 'oi')
+      expect(indicatorsApi.values).toHaveBeenCalledWith('SA', 'rsi', {}, undefined, undefined, 'weighted', 'oi')
+    })
+  })
 })

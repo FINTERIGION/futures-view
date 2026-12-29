@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import math
-from typing import Optional
+from typing import Callable, Optional
 
 import pandas as pd
 
@@ -413,6 +413,11 @@ def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
         (getattr(p, 'roll_mode', 'calendar') for p in engine.market.products.values()),
         'calendar',
     )
+    projected_margin = round(
+        sum(float(r['est_margin']) for r in rows if r.get('est_margin') is not None),
+        2,
+    )
+    projected_available = round(float(ref_cash) - projected_margin, 2)
     return {
         'asof': asof.isoformat() if asof is not None else None,
         'blown_up': bool(engine.blown_up),
@@ -421,6 +426,8 @@ def _snapshot_from_engine(engine: Engine, ref_cash: float) -> dict:
         'equity': locked,
         'margin_used': round(float(margin_used), 2),
         'available': eff_available,
+        'projected_margin': projected_margin,
+        'projected_available': projected_available,
         'symbols': rows,
     }
 
@@ -432,6 +439,7 @@ def run_alert_snapshot(
     *,
     cash: float = DEFAULT_ALERT_CASH,
     slippage: float = 0.0,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict:
     """Replay ``strategy_cls`` over ``market`` with sizing pinned to ``cash``
     (``compound=False``) and return the last-bar alert snapshot (suggested lots,
@@ -448,5 +456,7 @@ def run_alert_snapshot(
         slippage=float(slippage),
         compound=False,
     )
-    engine.run_backtest(SetupContext, BarContext)
+    res = engine.run_backtest(SetupContext, BarContext, cancel_check=cancel_check)
+    if res.get('cancelled'):
+        return {'cancelled': True}
     return _snapshot_from_engine(engine, ref_cash)

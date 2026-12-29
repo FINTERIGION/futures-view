@@ -1628,7 +1628,6 @@ def test_engine_no_compound_pins_sizing_and_margin_while_preserving_ledger_recon
     metrics = compute_metrics(
         res['equity_records'], res['trade_logs'], 50_000.0,
         rejected_count=len(res['rejections']),
-        compound=eng.compound,
     )
     assert metrics['reconciliation_drift'] == pytest.approx(0.0, abs=1e-2)
     assert metrics['final_equity'] > 140_000.0
@@ -1670,6 +1669,77 @@ def test_engine_no_compound_never_halts_on_historical_loss_but_liquidates_open_b
     assert res['blown_up'] is False
     assert eng.broker.net_position('SA') == 1    # re-entered cleanly on bar 4 despite bar-2 wipeout
     assert len(res['equity_records']) == len(prices)
+
+
+def test_pinned_can_afford_prevents_false_settle_liquidation_on_winning_gap_and_tracks_losses():
+    """Under reference_equity (compound=False), a winning overnight gap must NOT
+    let margin_used exceed reference_equity (which would immediately force-liquidate
+    at SETTLE), and existing underwater unrealized loss must reduce available margin."""
+    from core.broker import Broker
+
+    d0 = datetime.date(2024, 1, 1)
+    # SA mult=20, margin_rate=0.11 -> 1 lot @1000 uses 2,200 margin; 1 lot @5000 uses 11,000 margin.
+    b = Broker(50_000.0)
+    b.fill('SA', 'SA509', 1, 1000.0, 0, d0)
+    b.positions[('SA', 'SA509')].last_mark = 1000.0
+    # Huge winning gap to 5000 -> gap_pnl = +80,000, but pinned ref_cash is 50,000.
+    # Adding 4 more lots (total 5 lots @5000 -> margin 55,000 > 50,000) MUST be refused!
+    assert not b.can_afford('SA', 'SA509', 4, 5000.0, bar_index=1, reference_equity=50_000.0)
+    # Adding 3 more lots (total 4 lots @5000 -> margin 44,000 + comm <= 50,000) fits cleanly.
+    assert b.can_afford('SA', 'SA509', 3, 5000.0, bar_index=1, reference_equity=50_000.0)
+
+    # Underwater other position: CF long 1 @15,000 marked down to 9,000 -> unrealized = -30,000
+    # and CF margin = 4,500 -> pinned effective available = 50,000 - 30,000 - 4,500 = 15,500.
+    b2 = Broker(50_000.0)
+    b2.fill('CF', 'CF509', 1, 15_000.0, 0, d0)
+    b2.mark_to_market(lambda s, c: 9_000.0)
+    # Opening 8 lots of SA @1000 needs 17,600 margin > 15,500 -> refused.
+    assert not b2.can_afford('SA', 'SA509', 8, 1000.0, bar_index=1, reference_equity=50_000.0)
+    # Opening 6 lots of SA @1000 needs 13,200 margin <= 15,500 -> allowed.
+    assert b2.can_afford('SA', 'SA509', 6, 1000.0, bar_index=1, reference_equity=50_000.0)
+
+
+def test_open_phase_marks_non_trading_held_symbols_before_affordability_and_preserves_solvent_legs():
+    """Multi-symbol OPEN marks held non-trading legs at today's open before Pass 2
+    can_afford checks, and SETTLE liquidation closes worst losing legs first, stopping
+    once solvency is restored and logging liquidation exits to signal_log."""
+    n = 3
+    # CF (mult=5, margin=0.10): bar 0 @15,000 (margin 7,500), bar 1 gaps down to 13,200 (-9,000 loss).
+    # SA (mult=20, margin=0.11): flat @1,000 (margin 2,200/lot).
+    cf_rows = {
+        0: (15_000.0, 15_000.0, 15_000.0, 15_000.0, 15_000.0, 100.0, 500.0),
+        1: (13_200.0, 13_200.0, 13_200.0, 13_200.0, 13_200.0, 100.0, 500.0),
+        2: (13_200.0, 13_200.0, 13_200.0, 13_200.0, 13_200.0, 100.0, 500.0),
+    }
+    sa_rows = {
+        i: (1000.0, 1000.0, 1000.0, 1000.0, 1000.0, 100.0, 500.0) for i in range(n)
+    }
+    cf_panel = build_panel('CF', n, weighted={'session': [1.0] * n}, contracts={'CF509': cf_rows}, contract_by_bar=['CF509'] * n)
+    sa_panel = build_panel('SA', n, weighted={'session': [1.0] * n}, contracts={'SA509': sa_rows}, contract_by_bar=['SA509'] * n)
+    eng = Engine(build_market({'CF': cf_panel, 'SA': sa_panel}, n), _NullStrategy(), initial_cash=15_000.0)
+
+    # Bar 0 OPEN: buy 1 CF @15,000 (margin 7,500) and 1 SA @1,000 (margin 2,200).
+    eng.pending['CF'] = 1
+    eng.pending['SA'] = 1
+    eng._open_phase(0, datetime.date(2024, 1, 1))
+    eng._settle_phase(0, datetime.date(2024, 1, 1))
+
+    # Bar 1 OPEN: CF gaps down to 13,200 (equity drops from ~15k to ~6k, margin ~8.8k -> underwater).
+    # Even though CF has no order on bar 1, SA's +1 add MUST see CF's gap loss and be rejected!
+    eng.pending['SA'] = 1
+    eng._open_phase(1, datetime.date(2024, 1, 2))
+    assert eng.broker.net_position('SA') == 1
+    assert len(eng.rejections) == 1
+
+    # Bar 1 SETTLE: available < 0 -> liquidates worst loser CF first, releasing 6,600 margin.
+    # Remaining equity ~6k > SA margin 2,200 -> SA survives untouched, and CF liquidation is in signal_log!
+    eng._settle_phase(1, datetime.date(2024, 1, 2))
+    assert eng.broker.net_position('CF') == 0
+    assert eng.broker.net_position('SA') == 1
+    assert eng.broker.liquidation_count == 1
+    liq_marks = [s for s in eng.signal_log if s['symbol'] == 'CF' and s['size'] == -1]
+    assert len(liq_marks) == 1
+    assert liq_marks[0]['price'] == pytest.approx(13_200.0)
 
 
 

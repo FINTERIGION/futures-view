@@ -284,3 +284,45 @@ def test_basis_daily_returns_does_not_emit_multi_week_gap_as_single_day_jump():
     assert br[1] == pytest.approx(0.0)
     # Bar 14 must NOT report the 13-day cumulative -log(1.4) jump as a single daily return.
     assert np.isnan(br[14])
+
+
+def test_adjusted_ohlc_and_main_adj_capture_roll_day_intraday_and_overnight_when_new_leg_missing_prev(
+    tmp_path, monkeypatch,
+):
+    """When the incoming contract has no print on prev_valid_bar, roll day should
+    decompose into overnight on the outgoing contract + intraday on the incoming
+    contract rather than freezing logret[i] == 0.0."""
+    # Bar 0..1 active SA505 (bar 1 close=100), bar 2 rolls to SA509.
+    # SA505 prints bar 2 open=102 (+2% overnight); SA509 has NO bar-1 print and prints
+    # bar 2 open=150 -> close=156 (+4% intraday). Expected combined return: 1.02 * 1.04 - 1.
+    old = {
+        0: (100.0, 101.0, 99.0, 100.0, 100.0, 5000.0, 1000.0),
+        1: (100.0, 101.0, 99.0, 100.0, 100.0, 5000.0, 1000.0),
+        2: (102.0, 103.0, 101.0, 102.0, 102.0, 2000.0, 500.0),
+    }
+    new = {
+        2: (150.0, 157.0, 149.0, 156.0, 155.0, 6000.0, 1200.0),
+    }
+    panel = build_panel(
+        'SA', 3,
+        weighted={'session': [1.0] * 3, 'close': [100.0] * 3},
+        contracts={'SA505': old, 'SA509': new},
+        contract_by_bar=['SA505', 'SA505', 'SA509'],
+    )
+    adj = adjusted_ohlc(panel, anchor='first')
+    expected_ratio = (102.0 / 100.0) * (156.0 / 150.0)
+    assert adj['close'][2] / adj['close'][1] == pytest.approx(expected_ratio, rel=1e-12)
+
+    # Same fallback in DataManager._back_adjust_main_series (main_adj)
+    rows = [
+        ('2025-03-31', 'SA2505', 100.0, 101.0, 99.0, 100.0, 5000, 1000, 100.0),
+        ('2025-04-01', 'SA2505', 102.0, 103.0, 101.0, 102.0, 2000, 500, 102.0),
+        ('2025-04-01', 'SA2509', 150.0, 157.0, 149.0, 156.0, 6000, 1200, 155.0),
+    ]
+    pd.DataFrame(
+        rows, columns=['date', 'contract', 'open', 'high', 'low', 'close', 'oi', 'volume', 'settle']
+    ).to_csv(tmp_path / 'SA.csv', index=False)
+    monkeypatch.setattr(DataManager, 'DATA_DIR', str(tmp_path))
+    dm = DataManager(symbols=['SA'], update=False)
+    main_adj = dm.load_series_dataframe('main_adj')
+    assert main_adj['close'].iloc[-1] / main_adj['close'].iloc[-2] == pytest.approx(expected_ratio, rel=1e-12)

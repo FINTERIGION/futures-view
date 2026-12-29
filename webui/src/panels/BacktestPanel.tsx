@@ -42,7 +42,6 @@ export interface BacktestFieldsPrefill {
   cash?: number
   slippage?: number
   roll_mode?: RollMode
-  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
   params?: Record<string, unknown>
@@ -95,11 +94,6 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
     'minVolume',
     0,
     initialPrefill?.min_volume,
-  )
-  const [compound, setCompound] = useStickyState<boolean>(
-    'compound',
-    true,
-    initialPrefill?.compound,
   )
   const [prefilledParams] = useState(() => mergedStrategyParams(initialPrefill))
   const [strategyParams, setStrategyParams] = useStickyState<StrategyParamMap>('strategyParams', {}, prefilledParams)
@@ -237,7 +231,6 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
         roll_mode: rollMode,
         limit_lock_pct: limitLockPercent / 100,
         min_volume: minVolume,
-        ...(compound ? {} : { compound: false }),
       })
       lifecycle.trackBacktestRun(run_id)
       job.start(job_id)
@@ -293,8 +286,6 @@ export function BacktestPanel({ prefill }: { prefill?: BacktestFieldsPrefill }) 
             onSlippageChange={setSlippage}
             rollMode={rollMode}
             onRollModeChange={setRollMode}
-            compound={compound}
-            onCompoundChange={setCompound}
             limitLockPercent={limitLockPercent}
             onLimitLockPercentChange={setLimitLockPercent}
             minVolume={minVolume}

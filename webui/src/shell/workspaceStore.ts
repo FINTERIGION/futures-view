@@ -24,7 +24,6 @@ export interface BacktestPrefill {
   cash?: number
   slippage?: number
   roll_mode?: RollMode
-  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
   params: Record<string, unknown>
@@ -99,6 +98,7 @@ export type MineChartOverlay =
       expr: string
       direction: 1 | -1
       mode: FactorMode
+      rollMode?: RollMode
       symbols: string[]
       start: string
       end: string

@@ -30,7 +30,7 @@ TRADE_LOG_FIELDS = [
     'trade_id', 'open_date', 'close_date', 'direction', 'symbol',
     'contract', 'contracts', 'n_rolls',
     'open_price', 'close_price', 'size',
-    'gross_pnl', 'commission', 'net_pnl', 'margin_used',
+    'gross_pnl', 'commission', 'net_pnl', 'margin_used', 'traded_notional',
     'open_at_end', 'forced', 'exit_reason', 'open_bar', 'close_bar',
 ]
 
@@ -66,6 +66,8 @@ class Ledger:
                 row['roll_days'].add(fill.date)
                 row['commission'] += fill.commission
                 row['gross_pnl'] += fill.realized_pnl
+                mult = product_costs(symbol)['multiplier']
+                row['traded_notional'] += abs(fill.size) * fill.price * mult
             return
 
         prev = self._net.get(symbol, 0)
@@ -104,6 +106,7 @@ class Ledger:
                 row['margin_used'],
                 abs(prev) * fill.price * costs['multiplier'] * costs['margin_rate'],
             )
+            row['traded_notional'] += close_qty * fill.price * costs['multiplier']
             if fill.contract not in row['contracts']:
                 row['contracts'].append(fill.contract)
             if forced:
@@ -127,6 +130,7 @@ class Ledger:
                 row['margin_used'],
                 abs(new) * fill.price * costs['multiplier'] * costs['margin_rate'],
             )
+            row['traded_notional'] += open_qty * fill.price * costs['multiplier']
             if fill.contract not in row['contracts']:
                 row['contracts'].append(fill.contract)
 
@@ -196,7 +200,7 @@ class Ledger:
             'roll_days': set(),
             'entry_qty': 0, 'entry_notional': 0.0,
             'exit_qty': 0, 'exit_notional': 0.0,
-            'size': 0, 'margin_used': 0.0,
+            'size': 0, 'margin_used': 0.0, 'traded_notional': 0.0,
             'gross_pnl': 0.0, 'commission': 0.0,
             'open_at_end': 0, 'forced': 0,
             'exit_reason': None,
@@ -223,6 +227,7 @@ class Ledger:
             'commission': round(row['commission'], 4),
             'net_pnl': round(row['gross_pnl'] - row['commission'], 4),
             'margin_used': round(row['margin_used'], 4),
+            'traded_notional': round(row['traded_notional'], 4),
             'open_at_end': row['open_at_end'],
             'forced': row['forced'],
             'exit_reason': row['exit_reason'],

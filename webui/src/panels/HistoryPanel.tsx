@@ -115,7 +115,6 @@ export function HistoryPanel() {
           cash: run.cash,
           slippage: run.slippage,
           roll_mode: run.config?.roll_mode,
-          compound: run.config?.compound ?? true,
           limit_lock_pct: run.config?.limit_lock_pct,
           min_volume: run.config?.min_volume,
           params: run.params ?? {},

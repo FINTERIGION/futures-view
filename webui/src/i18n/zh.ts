@@ -105,10 +105,6 @@ export const zh: TranslationSchema = {
     minVolume: '最低成交量门槛',
     minVolumeHint: '0 为关闭；开仓/加仓若合约日成交量低于该值则跳过，平仓不受限制',
     minVolumeInvalid: '最低成交量不能为负。',
-    compoundMode: '复利模式',
-    compoundOn: '复利计仓（随净值缩放）',
-    compoundOff: '固定本金（单利不复利）',
-    compoundHint: '默认复利；选择“固定本金”则全程锁定按初始资金过滤品种、计算手数与风控',
     allSymbols: '全部品种',
     jumpToTradeHint: '点击任意成交行，可在主图快速定位该笔交易。',
     metrics: {

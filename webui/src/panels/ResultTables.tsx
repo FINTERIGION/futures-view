@@ -38,10 +38,9 @@ export function ResultTables({ run }: { run: RunDetail }) {
           showDrawdown,
           equityLabel: t('backtest.equityCurve'),
           drawdownLabel: t('backtest.drawdown'),
-          fixedBase: run.config?.compound === false ? run.cash : null,
         },
       ),
-    [dark, run.equity_records, run.config?.compound, run.cash, showDrawdown, t],
+    [dark, run.equity_records, showDrawdown, t],
   )
 
   const tabs = [

@@ -239,7 +239,6 @@ class Broker:
         insolvency, so neither is something the account can decline.
         """
         equity, margin_used, _ = self.valuation()
-        base_equity = equity if reference_equity is None else float(reference_equity)
         pos = self.positions.get((symbol, contract))
         held = pos.size if pos is not None else 0
         after_size = held + size
@@ -257,8 +256,27 @@ class Broker:
         gap_pnl = (price - pos.last_mark) * held * mult if pos is not None else 0.0
         ct_lots = self._close_today_lots(pos, size, bar_index)
         comm = self.commission(symbol, abs(size), price, close_today_lots=ct_lots)
-        est_equity = base_equity + gap_pnl - comm
+        if reference_equity is None:
+            est_equity = equity + gap_pnl - comm
+        else:
+            # Align strictly with SETTLE pinned-equity solvency:
+            # ``reference_equity + min(0.0, open_unrealized_pnl) - margin_used >= 0``.
+            old_leg_unreal = (pos.last_mark - pos.avg_entry) * held * mult if pos is not None else 0.0
+            other_unreal = (equity - self.cash) - old_leg_unreal
+            if held != 0 and (held > 0) == (after_size > 0):
+                new_leg_unreal = (price - pos.avg_entry) * held * mult
+            else:
+                new_leg_unreal = 0.0
+            post_unreal = other_unreal + new_leg_unreal
+            est_equity = float(reference_equity) + min(0.0, post_unreal) - comm
         return est_equity - after >= 0
+
+    def _effective_available(self, reference_equity: Optional[float] = None) -> float:
+        eq, mgn, avail = self.valuation()
+        if reference_equity is None:
+            return avail
+        unreal = eq - self.cash
+        return float(reference_equity) + min(0.0, unreal) - mgn
 
     def force_liquidate(
         self,
@@ -266,8 +284,11 @@ class Broker:
         date: Date,
         price_for: Optional[Callable[[str, int, float], float]] = None,
         can_liquidate: Optional[Callable[[str, str, int], bool]] = None,
+        *,
+        stop_when_solvent: bool = False,
+        reference_equity: Optional[float] = None,
     ) -> List[Fill]:
-        """Flatten every liquidatable position at its last mark (call right
+        """Flatten liquidatable positions at their last mark (call right
         after ``mark_to_market`` so ``last_mark`` reflects today's settle).
         One liquidation event.
 
@@ -278,9 +299,26 @@ class Broker:
 
         ``can_liquidate(symbol, contract, size)``, when given, lets the engine
         skip legs that are limit-locked in the exit direction.
+
+        When ``stop_when_solvent`` is True, legs are liquidated worst-unrealized-
+        PnL first (tie-broken by largest margin released) and liquidation stops
+        as soon as account available margin is restored to ``>= 0``.
         """
+        items = list(self.positions.items())
+        if stop_when_solvent and len(items) > 1:
+            def _priority(item):
+                (sym, _), pos = item
+                mult = product_costs(sym)['multiplier']
+                unreal = (pos.last_mark - pos.avg_entry) * pos.size * mult
+                mgn = self.margin_for(sym, pos.size, pos.last_mark)
+                return (unreal, -mgn)
+
+            items.sort(key=_priority)
+
         fills = []
-        for (symbol, contract), pos in list(self.positions.items()):
+        for (symbol, contract), pos in items:
+            if stop_when_solvent and self._effective_available(reference_equity) >= 0:
+                break
             size = -pos.size
             if can_liquidate is not None and not can_liquidate(symbol, contract, size):
                 continue

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ApiError, errorMessage } from '../api/client'
 import { dataApi, indicatorsApi, miningApi, productsApi, runsApi } from '../api/endpoints'
-import type { IndicatorInfo, IndicatorValues, RunDetail } from '../api/types'
+import type { IndicatorInfo, IndicatorValues, RollMode, RunDetail } from '../api/types'
 import { nearestCategory } from '../charts/align'
 import {
   MAX_SUB_PANES,
@@ -109,23 +109,64 @@ export function SuperChart() {
     [indicators, catalog],
   )
 
+  const { data: run, error: runError } = useQuery<RunDetail>({
+    queryKey: ['run', runId],
+    queryFn: () => runsApi.get(runId as string),
+    enabled: runId !== null,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (runError instanceof ApiError && runError.status === 404) setRunId(null)
+  }, [runError, setRunId])
+
+  const { data: factorRun, error: factorRunError } = useQuery<RunDetail>({
+    queryKey: ['run', factorRunId],
+    queryFn: () => runsApi.get(factorRunId as string),
+    enabled: factorRunId !== null && showFactorOverlay && mineOverlay === null,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+  })
+
+  useEffect(() => {
+    if (factorRunError instanceof ApiError && factorRunError.status === 404) setFactorRunId(null)
+  }, [factorRunError, setFactorRunId])
+
+  const activeFactorRun = mineOverlay === null && showFactorOverlay && factorRun?.kind === 'factor' ? factorRun : null
+  const effectiveRollMode: RollMode =
+    run?.config?.roll_mode ??
+    (mineOverlay ? (mineOverlay.rollMode ?? 'calendar') : undefined) ??
+    activeFactorRun?.config?.roll_mode ??
+    'calendar'
+
   const overridesOf = (info: IndicatorInfo) => activeOverrides(info, indicatorParams[info.key])
   const indicatorQueries = useMemo(
     () =>
       selected.map((info) => {
         const params = activeOverrides(info, indicatorParams[info.key])
         return {
-          queryKey: ['indicator', chartSymbol, chartSeries, info.key, params],
+          queryKey: ['indicator', chartSymbol, chartSeries, effectiveRollMode, info.key, params],
           queryFn: () =>
-            chartSeries === 'weighted'
+            chartSeries === 'weighted' && effectiveRollMode === 'calendar'
               ? indicatorsApi.values(chartSymbol, info.key, params)
-              : indicatorsApi.values(chartSymbol, info.key, params, undefined, undefined, chartSeries),
+              : effectiveRollMode === 'calendar'
+                ? indicatorsApi.values(chartSymbol, info.key, params, undefined, undefined, chartSeries)
+                : indicatorsApi.values(
+                    chartSymbol,
+                    info.key,
+                    params,
+                    undefined,
+                    undefined,
+                    chartSeries,
+                    effectiveRollMode,
+                  ),
           enabled: Boolean(chartSymbol),
           staleTime: 5 * 60 * 1000,
           retry: false,
         }
       }),
-    [selected, indicatorParams, chartSymbol, chartSeries],
+    [selected, indicatorParams, chartSymbol, chartSeries, effectiveRollMode],
   )
   const values = useQueries({ queries: indicatorQueries, combine: combineIndicatorQueries })
 
@@ -142,18 +183,6 @@ export function SuperChart() {
   const failed = selected
     .map((info, i) => ({ info, error: values[i]?.error ?? null }))
     .filter((e) => e.error !== null)
-
-  const { data: factorRun, error: factorRunError } = useQuery<RunDetail>({
-    queryKey: ['run', factorRunId],
-    queryFn: () => runsApi.get(factorRunId as string),
-    enabled: factorRunId !== null && showFactorOverlay && mineOverlay === null,
-    staleTime: 5 * 60 * 1000,
-    retry: false,
-  })
-
-  useEffect(() => {
-    if (factorRunError instanceof ApiError && factorRunError.status === 404) setFactorRunId(null)
-  }, [factorRunError, setFactorRunId])
 
   const symbolHasFactor = Boolean(
     mineOverlay === null &&
@@ -302,33 +331,26 @@ export function SuperChart() {
     .map((l) => l.info.label)
 
   const { data: barsData, isLoading: barsLoading, error: barsError } = useQuery({
-    queryKey: ['product-bars', chartSymbol, chartSeries],
+    queryKey: ['product-bars', chartSymbol, chartSeries, effectiveRollMode],
     queryFn: () =>
-      chartSeries === 'weighted'
+      chartSeries === 'weighted' && effectiveRollMode === 'calendar'
         ? productsApi.bars(chartSymbol)
-        : productsApi.bars(chartSymbol, undefined, undefined, chartSeries),
+        : effectiveRollMode === 'calendar'
+          ? productsApi.bars(chartSymbol, undefined, undefined, chartSeries)
+          : productsApi.bars(chartSymbol, undefined, undefined, chartSeries, effectiveRollMode),
     enabled: Boolean(chartSymbol),
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
   const { data: rollData } = useQuery({
-    queryKey: ['product-roll', chartSymbol],
-    queryFn: () => productsApi.roll(chartSymbol),
+    queryKey: ['product-roll', chartSymbol, effectiveRollMode],
+    queryFn: () =>
+      effectiveRollMode === 'calendar'
+        ? productsApi.roll(chartSymbol)
+        : productsApi.roll(chartSymbol, undefined, undefined, effectiveRollMode),
     enabled: Boolean(chartSymbol) && chartSeries === 'weighted',
     staleTime: 5 * 60 * 1000,
   })
-
-  const { data: run, error: runError } = useQuery<RunDetail>({
-    queryKey: ['run', runId],
-    queryFn: () => runsApi.get(runId as string),
-    enabled: runId !== null,
-    staleTime: 5 * 60 * 1000,
-    retry: false,
-  })
-
-  useEffect(() => {
-    if (runError instanceof ApiError && runError.status === 404) setRunId(null)
-  }, [runError, setRunId])
 
   const symbolHasPrice = Boolean(run?.symbols_with_price.includes(chartSymbol))
   const { data: price } = useQuery({
@@ -344,7 +366,6 @@ export function SuperChart() {
     () => (runStart && runEnd ? { start: runStart, end: runEnd } : null),
     [runStart, runEnd],
   )
-  const activeFactorRun = mineOverlay === null && showFactorOverlay && factorRun?.kind === 'factor' ? factorRun : null
   const factorStart = activeFactorRun?.start ?? null
   const factorEnd = activeFactorRun?.end ?? null
   const factorWindow = useMemo(

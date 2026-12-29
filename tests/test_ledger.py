@@ -34,6 +34,8 @@ def test_roll_folds_into_one_logical_trade_both_legs_commissioned():
     # commission on all four legs: 2*100*20e-4 + 2*105*20e-4 + 2*105*20e-4 + 2*108*20e-4
     expected_comm = 2 * 100 * 20 * 1e-4 + 2 * 105 * 20 * 1e-4 + 2 * 105 * 20 * 1e-4 + 2 * 108 * 20 * 1e-4
     assert trade['commission'] == pytest.approx(expected_comm)
+    # traded_notional sums all four executed legs: (100 + 105 + 105 + 108) * 2 * 20
+    assert trade['traded_notional'] == pytest.approx((100 + 105 + 105 + 108) * 2 * 20)
 
 
 def test_exit_reason_records_the_fill_that_flattened_the_trade():

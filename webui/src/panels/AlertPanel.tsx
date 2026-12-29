@@ -874,9 +874,8 @@ export function AlertPanel() {
                 strategy: entry.strategy,
                 symbols: previewSymbols(entry, universe),
                 cash: entry.cash ?? DEFAULT_ALERT_CASH,
-                ...(entry.start ? { start: entry.start } : {}),
+                start: entry.start || '2018-01-01',
                 roll_mode: entry.roll_mode ?? 'calendar',
-                compound: false,
                 params: entry.params,
               })
             }

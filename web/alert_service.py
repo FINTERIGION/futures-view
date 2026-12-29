@@ -393,7 +393,15 @@ def run_alert_dispatch(
                     market = market_cache.get(symbols, mon_start, run_date)
                 else:
                     market = market_cache.get(symbols, mon_start, run_date, roll_mode=mon_roll_mode)
-                snapshot = run_alert_snapshot(market, strategy_cls, params, cash=mon_cash)
+                snapshot = run_alert_snapshot(
+                    market,
+                    strategy_cls,
+                    params,
+                    cash=mon_cash,
+                    cancel_check=(lambda: job.cancel_requested) if job is not None else None,
+                )
+                if snapshot.get('cancelled'):
+                    break
                 store.record_alert_monitor_result(mon['id'], snapshot=snapshot)
                 enriched_rows = [
                     {**row, 'name_zh': _product_name_zh(row['symbol'])}
@@ -442,39 +450,6 @@ def run_alert_dispatch(
                 summary=summary,
             )
             return {'delivery_id': delivery_id, 'status': 'cancelled', 'summary': summary, 'results': []}
-
-        # 1b. Lightweight cross-exchange calendar consistency check on monitored symbols
-        if symbols_to_update:
-            try:
-                val = validate_dataset(symbols_to_update, check_cache=False)
-                for exch, bad_dts in sorted((val.get('exchange_gaps') or {}).items()):
-                    preview = ', '.join(bad_dts[:3])
-                    more = f' 等 {len(bad_dts)} 天' if len(bad_dts) > 3 else ''
-                    more_en = f' (+{len(bad_dts) - 3} more)' if len(bad_dts) > 3 else ''
-                    msg = (
-                        f'{exch} 数据相对其他交易所缺失交易日：{preview}{more}（建议执行 data --verify 排查）'
-                        if language == 'zh' else
-                        f'{exch} is missing peer-confirmed trading day(s): {preview}{more_en}'
-                    )
-                    if msg not in data_warnings:
-                        data_warnings.append(msg)
-                lagging_by_exch: Dict[str, List[str]] = {}
-                for prod in val.get('products') or ():
-                    if prod.get('has_data') and prod.get('lagging_dates'):
-                        lagging_by_exch.setdefault(prod['exchange'], []).append(prod['symbol'])
-                for exch, syms_lag in sorted(lagging_by_exch.items()):
-                    preview_syms = ', '.join(syms_lag[:5])
-                    suffix = f' 等 {len(syms_lag)} 个品种' if len(syms_lag) > 5 else ''
-                    suffix_en = f' (+{len(syms_lag) - 5})' if len(syms_lag) > 5 else ''
-                    msg = (
-                        f'{exch}（{preview_syms}{suffix}）最新日期落后于其他交易所'
-                        if language == 'zh' else
-                        f'{exch} ({preview_syms}{suffix_en}) lags behind peer exchanges'
-                    )
-                    if msg not in data_warnings:
-                        data_warnings.append(msg)
-            except Exception as exc:  # noqa: BLE001 -- never block alert delivery
-                logger.debug('Post-update calendar validation skipped: %s', exc)
 
         # 3. Dispatch report to every enabled channel
         report = jsonable({

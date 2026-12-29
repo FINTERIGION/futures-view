@@ -241,3 +241,18 @@ def test_walk_forward_direction_freezes_strictly_on_first_fold_without_val_leaka
     assert audit['val']['rank_ic_mean'] < 0.0
     # And score_candidate rejects it because flipped-sign factor fails expanding train consistency
     assert ev.score_candidate(node) is None
+
+
+def test_mining_pvalue_is_one_sided_so_inverted_oos_never_passes_fdr():
+    from core.factor_mine import _bh_fdr, _tstat_to_pvalue
+
+    p_pos = _tstat_to_pvalue(3.5)
+    p_zero = _tstat_to_pvalue(0.0)
+    p_neg = _tstat_to_pvalue(-3.5)
+    assert p_pos is not None and p_pos < 0.001
+    assert p_zero == pytest.approx(0.5)
+    assert p_neg is not None and p_neg > 0.999
+
+    qs = _bh_fdr([p_pos, p_neg], total_hypotheses=2)
+    assert qs[0] is not None and qs[0] < 0.05
+    assert qs[1] is not None and qs[1] > 0.99

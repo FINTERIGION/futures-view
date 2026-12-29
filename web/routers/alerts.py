@@ -106,7 +106,15 @@ def start_alert_preview(body: AlertPreviewRequest):
                 )
             job.progress = 0.3
             job.message = f'Previewing {strategy_cls.__name__}'
-            snapshot = run_alert_snapshot(market, strategy_cls, params, cash=body.cash)
+            snapshot = run_alert_snapshot(
+                market,
+                strategy_cls,
+                params,
+                cash=body.cash,
+                cancel_check=lambda: job.cancel_requested,
+            )
+            if job.cancel_requested or snapshot.get('cancelled'):
+                return {'cancelled': True}
             if _monitor_still_matches():
                 store.record_alert_monitor_result(monitor_id, snapshot=snapshot)
             job.progress = 1.0

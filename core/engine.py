@@ -324,12 +324,25 @@ class Engine:
             'direction': 'limit_up' if lock > 0 else 'limit_down',
         })
 
+    def open_lookup(self, i: int) -> Callable[[str, str], Optional[float]]:
+        def lookup(symbol: str, contract: str) -> Optional[float]:
+            row = self._row_for(symbol, contract, i)
+            if row is None:
+                return None
+            px = float(row[0])
+            return px if (math.isfinite(px) and px > 0.0) else None
+
+        return lookup
+
     def settle_lookup(self, i: int) -> Callable[[str, str], Optional[float]]:
         def lookup(symbol: str, contract: str) -> Optional[float]:
             row = self._row_for(symbol, contract, i)
             if row is None:
                 return None
-            return float(row[4])  # open high low close settle oi volume
+            px = float(row[4])  # open high low close settle oi volume
+            if not (math.isfinite(px) and px > 0.0):
+                px = float(row[3])
+            return px if (math.isfinite(px) and px > 0.0) else None
 
         return lookup
 
@@ -779,6 +792,12 @@ class Engine:
             self._maybe_roll(sym, i, date)
             live_syms.append(sym)
 
+        # Mark all surviving held legs to today's OPEN before Pass 2 affordability
+        # checks run, so overnight gaps on non-trading symbols are reflected in
+        # portfolio equity and margin.
+        if self.broker.positions:
+            self.broker.mark_to_market(self.open_lookup(i))
+
         # Pass 2: execute closes/reductions before opens/adds so freed margin
         # is immediately available to new entries on the same rebalance bar.
         tiered: List[tuple] = []
@@ -987,9 +1006,16 @@ class Engine:
                 i, date,
                 price_for=lambda sym, size, mark: self._slipped(mark, size, sym),
                 can_liquidate=_can_liq,
+                stop_when_solvent=True,
+                reference_equity=self._pinned_equity,
             )
             for f in liq_fills:
                 self.ledger.process_fill(f)
+                self.signal_log.append({
+                    'date': date, 'price': f.price,
+                    'direction': 'buy' if f.size > 0 else 'sell',
+                    'size': f.size, 'comm': f.commission, 'symbol': f.symbol,
+                })
             liquidated_syms = {f.symbol for f in liq_fills}
             for sym in liquidated_syms:
                 if self.broker.net_position(sym) == 0:
@@ -1050,13 +1076,23 @@ class Engine:
     # Driver
     # ------------------------------------------------------------------
 
-    def run_backtest(self, setup_context_cls, bar_context_cls) -> dict:
+    def run_backtest(
+        self,
+        setup_context_cls,
+        bar_context_cls,
+        *,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> dict:
         setup_ctx = setup_context_cls(self)
         self.strategy.setup(setup_ctx)
 
         n = self.market.n_bars
         last_bar = n - 1
+        cancelled = False
         for i in range(n):
+            if cancel_check is not None and (i & 31) == 0 and cancel_check():
+                cancelled = True
+                break
             date = _to_date(self.market.dates[i])
             self._open_phase(i, date)
             self._intrabar_phase(i, date)
@@ -1066,15 +1102,16 @@ class Engine:
                 last_bar = i
                 break
 
-        if self.market.n_bars:
-            last_date = _to_date(self.market.dates[last_bar])
-            self.ledger.finish(self.broker, last_date, last_bar=last_bar)
+        if not cancelled:
+            if self.market.n_bars:
+                last_date = _to_date(self.market.dates[last_bar])
+                self.ledger.finish(self.broker, last_date, last_bar=last_bar)
 
-        self._report_unfinished()
+            self._report_unfinished()
 
-        on_finish = getattr(self.strategy, 'on_finish', None)
-        if callable(on_finish):
-            on_finish(self)
+            on_finish = getattr(self.strategy, 'on_finish', None)
+            if callable(on_finish):
+                on_finish(self)
 
         return {
             'equity_records': self.equity_records,
@@ -1091,6 +1128,7 @@ class Engine:
             'warmup_skips': dict(self.warmup_skips),
             'blown_up': self.blown_up,
             'blown_up_date': self.blown_up_date,
+            'cancelled': cancelled,
         }
 
     def _report_unfinished(self) -> None:

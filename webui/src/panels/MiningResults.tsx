@@ -121,6 +121,7 @@ export function MiningResults({
       expr: cand.expr,
       direction: cand.direction,
       mode: report.mode,
+      rollMode: run.config?.roll_mode ?? 'calendar',
       symbols: run.symbols,
       start: run.start ?? report.splits.train_start,
       end: run.end ?? report.splits.oos_end,

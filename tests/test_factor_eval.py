@@ -413,3 +413,36 @@ def test_ts_composite_fdm_rescales_weakly_correlated_factors_causally():
     scaled_mag = float(np.mean(np.abs(scaled[:, 60:])))
     assert scaled_mag > raw_mag * 1.4
     assert np.nanmax(np.abs(scaled)) <= 2.0 + 1e-12
+
+
+def test_newey_west_lag0_matches_ddof1_tstat_and_roll_mask_charges_roll_cost():
+    from core.factor_eval import _simulate_ts_portfolio, compute_roll_mask
+
+    sample = np.array([0.02, -0.01, 0.03, 0.01, -0.02, 0.04, 0.01, 0.02], dtype='float64')
+    expected_t = float(np.mean(sample) / (np.std(sample, ddof=1) / np.sqrt(len(sample))))
+    assert newey_west_tstat(sample, max_lag=0) == pytest.approx(expected_t, rel=1e-12)
+
+    # Single symbol flat price rolling at bar 5 from SA2505 to SA2509.
+    n_bars = 10
+    c_a = {i: (100.0, 101.0, 99.0, 100.0, 100.0, 1000.0, 500.0) for i in range(6)}
+    c_b = {i: (150.0, 151.0, 149.0, 150.0, 150.0, 2000.0, 500.0) for i in range(5, n_bars)}
+    cbb = ['SA2505'] * 5 + ['SA2509'] * 5
+    panel = build_panel('SA', n_bars, contracts={'SA2505': c_a, 'SA2509': c_b}, contract_by_bar=cbb)
+    market = build_market({'SA': panel}, n_bars)
+
+    rm = compute_roll_mask(market)
+    assert rm.shape == (1, n_bars)
+    assert np.where(rm[0])[0].tolist() == [5]
+
+    r_oo = compute_open_to_open_returns(market)
+    vol_mat = np.full((1, n_bars), 0.01, dtype='float64')
+    sig = np.ones((1, n_bars), dtype='float64')
+    sim = _simulate_ts_portfolio(
+        sig, r_oo, vol_mat, rebalance_days=1, weighting='equal', cost_bps=10.0, buffer=0.0, roll_mask=rm,
+    )
+    # Bar 5 holds weight +1 across the roll -> closes 1 + opens 1 = 2x notional -> one-way to = 1.0.
+    assert sim['turnover'][5] == pytest.approx(1.0)
+    assert sim['net'][5] == pytest.approx(-2.0 * 10.0 * 1e-4)
+    # Non-roll bar 4 holds weight +1 with zero turnover and zero cost.
+    assert sim['turnover'][4] == pytest.approx(0.0)
+    assert sim['net'][4] == pytest.approx(0.0)

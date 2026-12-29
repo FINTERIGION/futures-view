@@ -73,6 +73,7 @@ def adjusted_ohlc(panel, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
     logret = np.zeros(n, dtype='float64')
 
     prev_valid_bar = -1
+    prev_code = ''
     for i in range(n):
         code = panel.contract_by_bar[i]
         series = panel.contracts.get(code) if code else None
@@ -88,14 +89,40 @@ def adjusted_ohlc(panel, *, anchor: str = 'first') -> Dict[str, np.ndarray]:
         rows[i] = row[:5]
         # Only take the within-contract return from ``prev_valid_bar`` so a sparse
         # contract that printed weeks ago never double-counts returns already
-        # accumulated by the prior active contract across the gap.
+        # accumulated by the prior active contract across the gap. When the
+        # incoming contract had no print on ``prev_valid_bar``, decompose the
+        # bar into overnight on ``prev_code`` (if available) + intraday on ``code``
+        # so roll-day moves are not frozen at 0% without injecting roll basis.
         if prev_valid_bar >= 0:
             prev_row = series.row_at(prev_valid_bar)
             if prev_row is not None:
                 prev_close = float(prev_row[3])
                 if math.isfinite(prev_close) and prev_close > 0:
                     logret[i] = math.log(close_px / prev_close)
+            else:
+                overnight_lr = 0.0
+                if prev_code:
+                    prev_series = panel.contracts.get(prev_code)
+                    if prev_series is not None:
+                        old_prev_row = prev_series.row_at(prev_valid_bar)
+                        old_cur_row = prev_series.row_at(i)
+                        if old_prev_row is not None and old_cur_row is not None:
+                            old_prev_c = float(old_prev_row[3])
+                            old_cur_o = float(old_cur_row[0])
+                            if (
+                                math.isfinite(old_prev_c) and old_prev_c > 0
+                                and math.isfinite(old_cur_o) and old_cur_o > 0
+                            ):
+                                overnight_lr = math.log(old_cur_o / old_prev_c)
+                open_px = float(row[0])
+                intraday_lr = (
+                    math.log(close_px / open_px)
+                    if (math.isfinite(open_px) and open_px > 0)
+                    else 0.0
+                )
+                logret[i] = overnight_lr + intraday_lr
         prev_valid_bar = i
+        prev_code = code
 
     valid = ~np.isnan(rows[:, 3])
     out: Dict[str, np.ndarray] = {

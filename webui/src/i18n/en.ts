@@ -103,10 +103,6 @@ export const en = {
     minVolume: 'Min volume',
     minVolumeHint: '0 = off; skips non-reducing entries when contract volume is below this floor',
     minVolumeInvalid: 'Minimum volume cannot be negative.',
-    compoundMode: 'Compounding',
-    compoundOn: 'Compound (scale with equity)',
-    compoundOff: 'Fixed cash (non-compounding)',
-    compoundHint: 'Compound reinvests P&L; Fixed cash pins sizing, affordability, and margin checks to initial cash',
     allSymbols: 'All symbols',
     jumpToTradeHint: 'Click any trade row to locate it on the main chart.',
     metrics: {

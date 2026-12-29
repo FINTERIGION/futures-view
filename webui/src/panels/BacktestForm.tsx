@@ -44,8 +44,6 @@ export function BacktestForm({
   onSlippageChange,
   rollMode,
   onRollModeChange,
-  compound,
-  onCompoundChange,
   limitLockPercent,
   onLimitLockPercentChange,
   minVolume,
@@ -80,8 +78,6 @@ export function BacktestForm({
   onSlippageChange: (v: number) => void
   rollMode: RollMode
   onRollModeChange: (v: RollMode) => void
-  compound: boolean
-  onCompoundChange: (v: boolean) => void
   limitLockPercent: number
   onLimitLockPercentChange: (v: number) => void
   minVolume: number
@@ -97,7 +93,7 @@ export function BacktestForm({
   const broken = strategies.filter((s) => s.errors.length > 0)
   const strategy = strategies.find((s) => s.key === strategyKey)
   const recommended = strategy?.recommended_symbols ?? []
-  const hasNonDefaultExec = rollMode !== 'calendar' || !compound || limitLockPercent > 0 || minVolume > 0
+  const hasNonDefaultExec = rollMode !== 'calendar' || limitLockPercent > 0 || minVolume > 0
   const [advancedOpen, setAdvancedOpen] = useState(hasNonDefaultExec)
 
   return (
@@ -274,7 +270,7 @@ export function BacktestForm({
         </button>
         {advancedOpen && (
           <div className="form-grid" style={{ marginTop: 8 }}>
-            <div className="field">
+            <div className="field field-wide">
               <label htmlFor={`${idPrefix}-roll-mode`}>{t('backtest.rollMode')}</label>
               <select
                 id={`${idPrefix}-roll-mode`}
@@ -283,18 +279,6 @@ export function BacktestForm({
               >
                 <option value="calendar">{t('backtest.rollModeCalendar')}</option>
                 <option value="oi">{t('backtest.rollModeOi')}</option>
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor={`${idPrefix}-compound`}>{t('backtest.compoundMode')}</label>
-              <select
-                id={`${idPrefix}-compound`}
-                value={compound ? 'compound' : 'fixed'}
-                title={t('backtest.compoundHint')}
-                onChange={(e) => onCompoundChange(e.target.value === 'compound')}
-              >
-                <option value="compound">{t('backtest.compoundOn')}</option>
-                <option value="fixed">{t('backtest.compoundOff')}</option>
               </select>
             </div>
             <div className="field">

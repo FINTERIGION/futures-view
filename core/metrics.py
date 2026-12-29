@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import date as Date
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 import numpy as np
 
@@ -23,11 +23,11 @@ logger = logging.getLogger(__name__)
 
 _DEFAULT_TRADING_DAYS_PER_YEAR = 252
 
-# Every Sharpe and Sortino in this project is an *excess* ratio over this rate.
-# Named rather than left as a bare default because anything computing a Sharpe
-# outside this module has to subtract the same thing, or it reports a number
-# that looks comparable and is not.
-DEFAULT_RISK_FREE_RATE = 0.03
+# Futures accounts in ``Broker`` hold unfunded margin cash earning 0% interest,
+# so futures returns are already excess returns (matching ``core.factor_eval``).
+# Callers modeling a Treasury-backed total-return account can override via
+# ``risk_free_rate``.
+DEFAULT_RISK_FREE_RATE = 0.0
 
 
 def compute_metrics(
@@ -40,16 +40,10 @@ def compute_metrics(
     risk_free_rate: float = DEFAULT_RISK_FREE_RATE,
     limit_block_count: int = 0,
     liquidity_skip_count: int = 0,
-    compound: bool = True,
 ) -> dict:
     if not equity_records:
         return {}
 
-    fixed_eq = (
-        float(initial_cash)
-        if (not compound and math.isfinite(float(initial_cash)) and float(initial_cash) > 0)
-        else None
-    )
     final_equity = equity_records[-1]['equity']
     total_return = (final_equity - initial_cash) / initial_cash
 
@@ -61,9 +55,10 @@ def compute_metrics(
     risk_free_daily = risk_free_rate / trading_days_per_year
     excess = dr - risk_free_daily
 
+    excess_std = float(excess.std(ddof=1)) if len(excess) > 1 else 0.0
     sharpe = (
-        excess.mean() / excess.std() * math.sqrt(trading_days_per_year)
-        if excess.std() > 1e-10 else 0.0
+        float(excess.mean()) / excess_std * math.sqrt(trading_days_per_year)
+        if excess_std > 1e-10 else 0.0
     )
     # Downside *deviation*, not the standard deviation of the losing days: the
     # root mean square of the shortfall below the target, taken over every
@@ -76,21 +71,17 @@ def compute_metrics(
     # reports.
     downside_deviation = float(np.sqrt(np.mean(np.minimum(excess, 0.0) ** 2)))
     sortino = (
-        excess.mean() / downside_deviation * math.sqrt(trading_days_per_year)
+        float(excess.mean()) / downside_deviation * math.sqrt(trading_days_per_year)
         if downside_deviation > 1e-10 else 0.0
     )
 
     # Max drawdown. Once the running peak itself is non-positive, drawdown as
     # a fraction of peak is undefined -- treat that region as a full (100%)
-    # drawdown instead of dividing by a zero/negative peak. Under fixed-cash
-    # mode (``compound=False``), drawdown is measured relative to ``initial_cash``.
+    # drawdown instead of dividing by a zero/negative peak.
     running_max = np.maximum.accumulate(equities)
-    if fixed_eq is not None:
-        drawdowns = np.maximum(0.0, (running_max - equities) / fixed_eq)
-    else:
-        with np.errstate(divide='ignore', invalid='ignore'):
-            ratio = (running_max - equities) / running_max
-        drawdowns = np.where(running_max > 0, ratio, 1.0)
+    with np.errstate(divide='ignore', invalid='ignore'):
+        ratio = (running_max - equities) / running_max
+    drawdowns = np.where(running_max > 0, ratio, 1.0)
     max_drawdown = float(drawdowns.max()) if len(drawdowns) else 0.0
 
     if max_drawdown <= 1e-12:
@@ -106,9 +97,7 @@ def compute_metrics(
         )
 
     n_years = max(len(dates) / trading_days_per_year, 1e-9)
-    if fixed_eq is not None:
-        annualized_return = total_return / n_years
-    elif total_return <= -1:
+    if total_return <= -1:
         annualized_return = -1.0
     else:
         try:
@@ -117,7 +106,8 @@ def compute_metrics(
             annualized_return = float('inf')
         if not math.isfinite(annualized_return):
             annualized_return = float('inf')
-    annualized_volatility = float(dr.std() * math.sqrt(trading_days_per_year))
+    dr_std = float(dr.std(ddof=1)) if len(dr) > 1 else 0.0
+    annualized_volatility = float(dr_std * math.sqrt(trading_days_per_year))
     if max_drawdown > 1e-9:
         calmar_ratio = annualized_return / max_drawdown
     elif annualized_return > 0:
@@ -157,8 +147,8 @@ def compute_metrics(
         win_rate = profit_loss_ratio = expectancy = profit_factor = 0.0
         avg_win = avg_loss = avg_holding_days = 0.0
 
-    turnover = _turnover(trade_logs, equities, live_equity=fixed_eq)
-    capital_exposure = _capital_exposure(equity_records, live_equity=fixed_eq)
+    turnover = _turnover(trade_logs, equities, n_years=n_years)
+    capital_exposure = _capital_exposure(equity_records)
     by_symbol = _per_symbol_breakdown(trade_logs)
     by_exit_reason = _exit_reason_breakdown(trade_logs)
 
@@ -217,28 +207,16 @@ def compute_metrics(
 
 def annualization_factor(dates: List[Date]) -> float:
     if len(dates) < 2:
-        return _DEFAULT_TRADING_DAYS_PER_YEAR
+        return float(_DEFAULT_TRADING_DAYS_PER_YEAR)
     span_days = (dates[-1] - dates[0]).days
-    if span_days <= 0:
-        return _DEFAULT_TRADING_DAYS_PER_YEAR
+    if span_days < 30:
+        return float(_DEFAULT_TRADING_DAYS_PER_YEAR)
     years = span_days / 365.25
-    if years <= 0:
-        return _DEFAULT_TRADING_DAYS_PER_YEAR
-    return (len(dates) - 1) / years
+    bpy = (len(dates) - 1) / years
+    return float(min(365.0, max(100.0, bpy)))
 
 
-def _capital_exposure(
-    equity_records: List[dict],
-    *,
-    live_equity: Optional[float] = None,
-) -> float:
-    if live_equity is not None and live_equity > 0:
-        ratios = [
-            r['margin_used'] / live_equity
-            for r in equity_records
-            if 'margin_used' in r
-        ]
-        return sum(ratios) / len(ratios) if ratios else 0.0
+def _capital_exposure(equity_records: List[dict]) -> float:
     ratios = [
         r['margin_used'] / r['equity']
         for r in equity_records
@@ -251,21 +229,26 @@ def _turnover(
     trade_logs: List[dict],
     equities: np.ndarray,
     *,
-    live_equity: Optional[float] = None,
+    n_years: float = 1.0,
 ) -> float:
     if not trade_logs or len(equities) == 0:
         return 0.0
-    base_equity = float(live_equity) if (live_equity is not None and live_equity > 0) else float(np.mean(equities))
+    base_equity = float(np.mean(equities))
     if base_equity <= 0:
         return 0.0
     total_notional = 0.0
     for t in trade_logs:
+        tn = t.get('traded_notional')
+        if tn is not None and math.isfinite(float(tn)):
+            total_notional += float(tn)
+            continue
         try:
             mult = product_costs(t['symbol'])['multiplier']
         except KeyError:
             continue
-        total_notional += (t['open_price'] + t['close_price']) * t['size'] * mult
-    return total_notional / base_equity
+        close_px = 0.0 if t.get('open_at_end') else float(t.get('close_price') or 0.0)
+        total_notional += (float(t.get('open_price') or 0.0) + close_px) * t['size'] * mult
+    return (0.5 * total_notional / base_equity) / max(float(n_years), 1e-9)
 
 
 def _exit_reason_breakdown(trade_logs: List[dict]) -> Dict[str, dict]:

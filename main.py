@@ -36,7 +36,7 @@ DEFAULT_SYMBOLS = [
     'C',                # DCE
 ]
 DEFAULT_START = '2020-01-01'
-DEFAULT_END = '2026-12-31'
+DEFAULT_END = datetime.date.today().isoformat()
 DEFAULT_CASH = 100_000.0
 DEFAULT_SLIPPAGE = 0.0
 DEFAULT_STRATEGY = 'double_ma'
@@ -218,11 +218,31 @@ def cmd_backtest(args) -> dict:
     from core.market import build_market_data
     from datafeed.data_manager import DataManager
     from plotting import BacktestPlotter
-    from core.params import resolve_params
+    from core.params import check_constraints, coerce_param, resolve_params, resolve_space
+
+    try:
+        start_d = datetime.date.fromisoformat(str(args.start).strip())
+        end_d = datetime.date.fromisoformat(str(args.end).strip())
+    except ValueError as e:
+        raise ValueError(f'Invalid --start/--end date (expected YYYY-MM-DD): {e}') from e
+    if start_d > end_d:
+        raise ValueError(f'--start {start_d.isoformat()} is after --end {end_d.isoformat()}')
+    args.start = start_d.isoformat()
+    args.end = end_d.isoformat()
 
     symbols = require_products(args.symbols)
     strategy_cls = _load_strategy(args.strategy)
     params = resolve_params(strategy_cls, args)
+    declared = dict(getattr(strategy_cls, 'params', {}) or {})
+    space = resolve_space(strategy_cls)
+    for name in list(params):
+        if name in space:
+            params[name] = coerce_param(name, declared[name], space[name], params[name])
+    merged_params = {**declared, **params}
+    if not check_constraints(strategy_cls, merged_params):
+        raise ValueError(
+            f'{strategy_cls.__name__}: params violate declared constraints ({params})'
+        )
     strategy_name = strategy_cls.__name__
 
     logger.info('=' * 60)
@@ -231,9 +251,8 @@ def cmd_backtest(args) -> dict:
     logger.info('  Strategy : %s  [%s -> %s]', strategy_name, args.start, args.end)
     logger.info('  Slippage : %s', 'off' if not args.slippage else f'{args.slippage:g} ticks')
     logger.info(
-        '  Execution: roll=%s  compound=%s  limit_lock=%s  min_volume=%s',
+        '  Execution: roll=%s  limit_lock=%s  min_volume=%s',
         args.roll_mode,
-        'on' if args.compound else 'off (fixed cash)',
         'off' if not args.limit_lock else f'{args.limit_lock * 100:.2f}%',
         'off' if not args.min_volume else f'{args.min_volume:g}',
     )
@@ -255,7 +274,6 @@ def cmd_backtest(args) -> dict:
         args.slippage,
         limit_lock_pct=args.limit_lock,
         min_volume=args.min_volume,
-        compound=args.compound,
     )
     result, metrics = outcome['result'], outcome['metrics']
 
@@ -836,8 +854,6 @@ def _add_data_args(p) -> None:
                     help='One-tick limit-up/down lock threshold in [0, 1) (default: 0, disabled; e.g. 0.035)')
     p.add_argument('--min-volume', type=_non_negative_volume, default=0.0,
                     help='Minimum contract session volume for non-reducing entries (default: 0, disabled)')
-    p.add_argument('--no-compound', dest='compound', action='store_false', default=True,
-                    help='Disable compounding and pin sizing/margin checks to initial --cash')
     p.add_argument('--update-data', action='store_true',
                     help='Refresh exchange data before running')
 

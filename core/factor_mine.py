@@ -33,6 +33,7 @@ from core.factor_eval import (
     _safe_series,
     compute_forward_returns,
     compute_open_to_open_returns,
+    compute_roll_mask,
     newey_west_tstat,
 )
 from core.factor_expr import (
@@ -558,9 +559,10 @@ def _bh_fdr(p_values: Sequence[Optional[float]], total_hypotheses: int) -> list[
 
 
 def _tstat_to_pvalue(tstat: Optional[float]) -> Optional[float]:
+    """One-sided directional p-value against H0: mu_OOS <= 0 (direction frozen on Train)."""
     if tstat is None or not math.isfinite(tstat):
         return None
-    return float(math.erfc(abs(tstat) / math.sqrt(2.0)))
+    return float(0.5 * math.erfc(float(tstat) / math.sqrt(2.0)))
 
 
 # ---------------------------------------------------------------------
@@ -592,6 +594,7 @@ class FastFitnessEvaluator:
         self.years_arr = np.array([pd.Timestamp(d).year for d in market.dates], dtype='int64')
 
         self.r_oo = compute_open_to_open_returns(market)
+        self.roll_mask = compute_roll_mask(market)
         self.fwd = compute_forward_returns(self.r_oo, config.horizon)
         self._fwd_fin = np.isfinite(self.fwd)
         self._fwd_rank, _ = _rank_axis0_mid(self.fwd) if config.mode == 'cs' else (self.fwd, np.zeros(self.n_bars, dtype='int64'))
@@ -646,6 +649,7 @@ class FastFitnessEvaluator:
         sub_sig = sig[:, start:end]
         sub_r = self.r_oo[:, start:end]
         sub_v = self.vol_mat[:, start:end]
+        sub_roll = self.roll_mask[:, start:end]
         n_syms, seg_bars = sub_sig.shape
         net_ret = np.full(seg_bars, np.nan, dtype='float64')
         gross_ret = np.full(seg_bars, np.nan, dtype='float64')
@@ -679,19 +683,20 @@ class FastFitnessEvaluator:
                 np.where(neg_s[None, :] > 1e-12, 0.5 * raw_w / np.where(neg_s[None, :] > 1e-12, neg_s[None, :], 1.0), 0.0),
             )
         else:
-            # TS vol-targeted portfolio (target 10% annualized vol scaled by active symbols)
-            target_daily_vol = 0.10 / math.sqrt(self.bpy)
+            # TS vol-targeted portfolio (target 15% annualized vol scaled by sqrt(active_cnt),
+            # aligned with core.factor_eval._simulate_ts_portfolio and FactorPortfolioStrategy)
+            target_daily_vol = 0.15 / math.sqrt(self.bpy)
             good_v = np.isfinite(v_reb) & (v_reb > 1e-8)
             clipped = np.where(ok, np.clip(s_reb, -2.0, 2.0), 0.0)
-            active_cnt = np.maximum(ok.sum(axis=0), 1)
+            active_cnt = np.maximum(ok.sum(axis=0).astype('float64'), 1.0)
             raw_w = np.where(
                 ok & good_v,
-                clipped * (target_daily_vol / np.where(good_v, v_reb, 1.0)) / active_cnt[None, :],
+                clipped * (target_daily_vol / np.where(good_v, v_reb, 1.0)) / np.sqrt(active_cnt)[None, :],
                 0.0,
             )
-            # Cap gross leverage at 4.0 to match realistic CTA risk caps
+            # Cap gross leverage at 3.0x to match realistic CTA risk caps
             gross_lev = np.abs(raw_w).sum(axis=0)
-            scale = np.where(gross_lev > 4.0, 4.0 / np.maximum(gross_lev, 1e-12), 1.0)
+            scale = np.where(gross_lev > 3.0, 3.0 / np.maximum(gross_lev, 1e-12), 1.0)
             w_reb = raw_w * scale[None, :]
 
         # Forward-fill rebalance weights across holding intervals onto exec bars t+1
@@ -704,7 +709,8 @@ class FastFitnessEvaluator:
         weights[:, 1:] = w_sig[:, :-1]
         prev_w = np.zeros_like(weights)
         prev_w[:, 1:] = weights[:, :-1]
-        to_arr = 0.5 * np.abs(weights - prev_w).sum(axis=0)
+        dw = np.where(sub_roll, np.abs(prev_w) + np.abs(weights), np.abs(weights - prev_w))
+        to_arr = 0.5 * dw.sum(axis=0)
 
         r_ok = np.isfinite(sub_r)
         r_safe = np.where(r_ok, sub_r, 0.0)
@@ -1962,9 +1968,9 @@ def run_factor_mining(
         for idx, cand in enumerate(selected)
     ]
 
-    # Compute BH-FDR across total unique tested hypotheses using OOS NW t-stat
+    # Compute one-sided BH-FDR across the Val-selected hypotheses tested on untouched OOS
     pvals = [_tstat_to_pvalue(a['oos'].get('nw_tstat')) for a in raw_audited]
-    fdr_qs = _bh_fdr(pvals, total_hypotheses=max(1, len(evaluated_by_canon)))
+    fdr_qs = _bh_fdr(pvals, total_hypotheses=max(1, len(raw_audited)))
     for a, q in zip(raw_audited, fdr_qs):
         a['fdr_q'] = q
 

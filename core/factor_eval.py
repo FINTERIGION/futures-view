@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Literal, Optional, Sequence, Tuple
+from typing import Any, Callable, Literal, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
@@ -37,6 +37,7 @@ __all__ = [
     'DEFAULT_HORIZONS',
     'REDUNDANCY_THRESHOLD',
     'compute_open_to_open_returns',
+    'compute_roll_mask',
     'compute_forward_returns',
     'newey_west_tstat',
     'spearman_1d',
@@ -111,6 +112,32 @@ def compute_open_to_open_returns(market: MarketData) -> np.ndarray:
             if math.isfinite(settle_k) and settle_k > 0.0:
                 r_oo[si, k] = settle_k / open_k - 1.0
     return r_oo
+
+
+def compute_roll_mask(market: MarketData) -> np.ndarray:
+    """Boolean mask ``roll_mask[s, k]`` marking bars where active contract switched.
+
+    True on bar ``k`` iff product ``s`` has a non-empty active contract on ``k``
+    that differs from its most recent prior non-empty active contract. On those
+    bars, maintaining an existing position requires closing the outgoing leg and
+    opening the incoming leg at ``k`` OPEN.
+    """
+    n_syms = len(market.symbols)
+    n_bars = market.n_bars
+    mask = np.zeros((n_syms, n_bars), dtype=bool)
+    if n_syms == 0 or n_bars < 2:
+        return mask
+    for si, sym in enumerate(market.symbols):
+        cbb = market.products[sym].contract_by_bar
+        prev_live = ''
+        for k in range(n_bars):
+            code = cbb[k]
+            if not code:
+                continue
+            if prev_live and code != prev_live:
+                mask[si, k] = True
+            prev_live = code
+    return mask
 
 
 def compute_forward_returns(r_oo: np.ndarray, horizon: int) -> np.ndarray:
@@ -204,6 +231,9 @@ def newey_west_tstat(series: np.ndarray, max_lag: int = 0) -> float:
         lrv += 2.0 * w * gamma_l
     if lrv <= 1e-18:
         lrv = gamma0
+    # Finite-sample degrees-of-freedom adjustment so max_lag=0 equals the exact
+    # ddof=1 one-sample Student t-statistic while preserving positive semi-definiteness.
+    lrv *= float(n) / float(n - 1)
     se = math.sqrt(lrv / n)
     return float(mu / se) if se > 1e-18 else math.nan
 
@@ -775,6 +805,7 @@ def _simulate_cs_quantiles(
     min_cs: int,
     cost_bps: float,
     buffer: float = 0.0,
+    roll_mask: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     """Periodic-rebalance quantile + L-S simulation aligned to t+1 OPEN execution."""
     n_syms, n_bars = signal.shape
@@ -850,9 +881,14 @@ def _simulate_cs_quantiles(
                 next_reb = t + rebalance_days
 
         exec_bar = t + 1
-        # Record turnover realized at exec_bar OPEN
+        # Record turnover realized at exec_bar OPEN (including physical contract rolls)
         prev_ls = ls_weights[:, t] if t > 0 else np.zeros(n_syms, dtype='float64')
-        to = 0.5 * float(np.sum(np.abs(cur_ls - prev_ls)))
+        if roll_mask is not None:
+            rolled_k = roll_mask[:, exec_bar]
+            dw_ls = np.where(rolled_k, np.abs(prev_ls) + np.abs(cur_ls), np.abs(cur_ls - prev_ls))
+        else:
+            dw_ls = np.abs(cur_ls - prev_ls)
+        to = 0.5 * float(np.sum(dw_ls))
         ls_turnover[exec_bar] = to
 
         q_weights[:, :, exec_bar] = cur_q
@@ -905,6 +941,7 @@ def _evaluate_cs(
     min_cs: int,
     cost_bps: float,
     buffer: float,
+    roll_mask: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     dates_str = [str(d) for d in market.dates]
     years_arr = np.array([pd.Timestamp(d).year for d in market.dates], dtype='int64')
@@ -940,7 +977,7 @@ def _evaluate_cs(
         sim_h = _simulate_cs_quantiles(
             signal, r_oo, vol_mat,
             n_quantiles=eff_q, rebalance_days=h, weighting=weighting,
-            min_cs=eff_min_cs, cost_bps=cost_bps, buffer=buffer,
+            min_cs=eff_min_cs, cost_bps=cost_bps, buffer=buffer, roll_mask=roll_mask,
         )
         mh = _curve_metrics(sim_h['ls_net'], bpy)
         decay.append({
@@ -965,7 +1002,7 @@ def _evaluate_cs(
     sim = _simulate_cs_quantiles(
         signal, r_oo, vol_mat,
         n_quantiles=eff_q, rebalance_days=rebalance_days, weighting=weighting,
-        min_cs=eff_min_cs, cost_bps=cost_bps, buffer=buffer,
+        min_cs=eff_min_cs, cost_bps=cost_bps, buffer=buffer, roll_mask=roll_mask,
     )
 
     # Quantile summaries & equity curves
@@ -1187,6 +1224,7 @@ def _simulate_ts_portfolio(
     target_vol: float = 0.15,
     bpy: float = 252.0,
     ts_threshold: float = 0.0,
+    roll_mask: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     """Vol-targeted or equal-weight multi-symbol time-series portfolio aligned to t+1 OPEN.
 
@@ -1277,8 +1315,15 @@ def _simulate_ts_portfolio(
         exec_bar = t + 1
         prev_w = weights[:, t] if t > 0 else np.zeros(n_syms, dtype='float64')
         prev_sym_w = sym_weights[:, t] if t > 0 else np.zeros(n_syms, dtype='float64')
-        dw = np.abs(cur_w - prev_w)
-        sym_dw = np.abs(cur_sym_w - prev_sym_w)
+        if roll_mask is not None:
+            rolled_k = roll_mask[:, exec_bar]
+            dw = np.where(rolled_k, np.abs(prev_w) + np.abs(cur_w), np.abs(cur_w - prev_w))
+            sym_dw = np.where(
+                rolled_k, np.abs(prev_sym_w) + np.abs(cur_sym_w), np.abs(cur_sym_w - prev_sym_w),
+            )
+        else:
+            dw = np.abs(cur_w - prev_w)
+            sym_dw = np.abs(cur_sym_w - prev_sym_w)
         to = 0.5 * float(np.sum(dw))
         turnover[exec_bar] = to
         sym_to[:, exec_bar] = 0.5 * sym_dw
@@ -1340,6 +1385,7 @@ def _evaluate_ts(
     cost_bps: float,
     buffer: float,
     ts_threshold: float = 0.0,
+    roll_mask: Optional[np.ndarray] = None,
 ) -> dict[str, Any]:
     dates_str = [str(d) for d in market.dates]
     years_arr = np.array([pd.Timestamp(d).year for d in market.dates], dtype='int64')
@@ -1372,7 +1418,8 @@ def _evaluate_ts(
 
         sim_h = _simulate_ts_portfolio(
             eff_signal, r_oo, vol_mat,
-            rebalance_days=h, weighting=weighting, cost_bps=cost_bps, buffer=buffer, bpy=bpy,
+            rebalance_days=h, weighting=weighting, cost_bps=cost_bps, buffer=buffer,
+            bpy=bpy, roll_mask=roll_mask,
         )
         mh = _curve_metrics(sim_h['net'], bpy)
         ok_de = daily_edge[np.isfinite(daily_edge)]
@@ -1399,7 +1446,8 @@ def _evaluate_ts(
 
     sim = _simulate_ts_portfolio(
         eff_signal, r_oo, vol_mat,
-        rebalance_days=rebalance_days, weighting=weighting, cost_bps=cost_bps, buffer=buffer, bpy=bpy,
+        rebalance_days=rebalance_days, weighting=weighting, cost_bps=cost_bps,
+        buffer=buffer, bpy=bpy, roll_mask=roll_mask,
     )
 
     gross_m = _curve_metrics(sim['gross'], bpy)
@@ -1637,6 +1685,7 @@ def run_factor_evaluation(
     ts_threshold: float = 0.0,
     check_library_corr: bool = False,
     redundancy_threshold: float = REDUNDANCY_THRESHOLD,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> dict[str, Any]:
     """Run full vectorized factor evaluation over ``market``.
 
@@ -1683,6 +1732,7 @@ def run_factor_evaluation(
 
     ctx = FactorContext(market)
     r_oo = compute_open_to_open_returns(market)
+    roll_mask = compute_roll_mask(market)
 
     # Strictly causal volatility computed from close-to-close roll-adjusted returns (<= bar t)
     adj_close = ctx.panel_adjusted('close')
@@ -1699,6 +1749,8 @@ def run_factor_evaluation(
         horizon=primary_h,
         min_cs=min_cs,
     )
+    if cancel_check is not None and cancel_check():
+        return {'cancelled': True, 'summary': {}, 'report': {}, 'series_by_symbol': {}}
     signal = synth['signal']
     raw_comp = synth['raw_composite']
     components = synth['components']
@@ -1715,6 +1767,7 @@ def run_factor_evaluation(
             min_cs=min_cs,
             cost_bps=cost_bps,
             buffer=buffer,
+            roll_mask=roll_mask,
         )
     else:
         ev = _evaluate_ts(
@@ -1727,7 +1780,11 @@ def run_factor_evaluation(
             cost_bps=cost_bps,
             buffer=buffer,
             ts_threshold=eff_ts_threshold,
+            roll_mask=roll_mask,
         )
+
+    if cancel_check is not None and cancel_check():
+        return {'cancelled': True, 'summary': {}, 'report': {}, 'series_by_symbol': {}}
 
     primary_fwd = ev['primary_fwd']
     eff_min_cs = max(2, min(min_cs, ctx.n_symbols))
@@ -1753,6 +1810,7 @@ def run_factor_evaluation(
                     min_cs=eff_min_cs,
                     cost_bps=cost_bps,
                     buffer=buffer,
+                    roll_mask=roll_mask,
                 )
                 pm = _curve_metrics(csim['ls_net'], bpy)
                 active_m = np.isfinite(csim['ls_gross'])
@@ -1769,7 +1827,7 @@ def run_factor_evaluation(
                 tsim = _simulate_ts_portfolio(
                     cm_eff, r_oo, vol_mat,
                     rebalance_days=rebalance_days, weighting=weighting,
-                    cost_bps=cost_bps, buffer=buffer, bpy=bpy,
+                    cost_bps=cost_bps, buffer=buffer, bpy=bpy, roll_mask=roll_mask,
                 )
                 pm = _curve_metrics(tsim['net'], bpy)
                 active_m = np.isfinite(tsim['gross'])
@@ -1801,6 +1859,8 @@ def run_factor_evaluation(
 
     library_corr: Optional[list[dict[str, Any]]] = None
     if check_library_corr:
+        if cancel_check is not None and cancel_check():
+            return {'cancelled': True, 'summary': {}, 'report': {}, 'series_by_symbol': {}}
         exclude = [c['key'] for c in components]
         library_corr = check_library_redundancy(
             ctx,

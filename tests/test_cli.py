@@ -58,6 +58,7 @@ def test_backtest_parses_and_validates_execution_realism_flags():
     assert args.min_volume == pytest.approx(500.0)
 
     for bad_argv in (
+        ['backtest', '--no-compound'],
         ['backtest', '--roll-mode', 'unknown'],
         ['backtest', '--limit-lock', '-0.01'],
         ['backtest', '--limit-lock', '1.0'],
@@ -67,6 +68,26 @@ def test_backtest_parses_and_validates_execution_realism_flags():
     ):
         with pytest.raises(SystemExit):
             main._parse_args(bad_argv)
+
+
+def test_cmd_backtest_validates_dates_and_strategy_param_bounds_before_loading():
+    bad_dates = main._parse_args([
+        'backtest', '--strategy', 'double_ma', '--start', '2025-06-01', '--end', '2025-01-01',
+    ])
+    with pytest.raises(ValueError, match='after --end'):
+        main.cmd_backtest(bad_dates)
+
+    out_of_range = main._parse_args([
+        'backtest', '--strategy', 'double_ma', '--param', 'fast_period=1',
+    ])
+    with pytest.raises(ValueError, match='outside its declared range'):
+        main.cmd_backtest(out_of_range)
+
+    inverted = main._parse_args([
+        'backtest', '--strategy', 'double_ma', '--param', 'fast_period=30', '--param', 'slow_period=20',
+    ])
+    with pytest.raises(ValueError, match='constraints'):
+        main.cmd_backtest(inverted)
 
 
 def test_broken_strategy_does_not_crash_cli_arg_parsing(tmp_path, monkeypatch):

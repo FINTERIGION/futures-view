@@ -438,18 +438,19 @@ describe('backtest results hierarchy and trade-to-chart linkage', () => {
 
     await user.click(screen.getByRole('button', { name: 'Execution & Risk' }))
     await user.selectOptions(screen.getByLabelText('Roll mode'), 'oi')
-    await user.selectOptions(screen.getByLabelText('Compounding'), 'fixed')
+    expect(screen.queryByLabelText('Compounding')).toBeNull()
     fireEvent.change(screen.getByLabelText('Limit-lock guard (%)'), { target: { value: '3.5' } })
     fireEvent.change(screen.getByLabelText('Min volume'), { target: { value: '200' } })
 
     await user.click(screen.getByRole('button', { name: /run backtest/i }))
     await waitFor(() => expect(backtestApi.start).toHaveBeenCalled())
-    expect(vi.mocked(backtestApi.start).mock.calls[0][0]).toMatchObject({
+    const submitted = vi.mocked(backtestApi.start).mock.calls[0][0]
+    expect(submitted).toMatchObject({
       symbols: ['RB', 'HC', 'I'],
       roll_mode: 'oi',
-      compound: false,
       limit_lock_pct: 0.035,
       min_volume: 200,
     })
+    expect(submitted).not.toHaveProperty('compound')
   })
 })

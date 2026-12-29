@@ -642,6 +642,7 @@ export interface TradeLog {
   commission: number
   net_pnl: number
   margin_used: number
+  traded_notional?: number
   open_at_end: number | boolean
   forced: number | boolean
   exit_reason: string | null
@@ -651,7 +652,6 @@ export interface TradeLog {
 
 export interface BacktestConfig {
   roll_mode?: RollMode
-  compound?: boolean
   limit_lock_pct?: number
   min_volume?: number
   mode?: FactorMode

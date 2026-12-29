@@ -279,12 +279,16 @@ class DataManager:
         if selected.empty:
             raise ValueError(f"No contract bars available for {symbol} (main_adj)")
 
-        work_raw = raw_with_feed[['date', '_feed', 'close']].copy()
+        work_raw = raw_with_feed[['date', '_feed', 'open', 'close']].copy()
         work_raw['date'] = pd.to_datetime(work_raw['date']).dt.normalize()
+        work_raw['open'] = pd.to_numeric(work_raw['open'], errors='coerce')
         work_raw['close'] = pd.to_numeric(work_raw['close'], errors='coerce')
         work_raw = (
             work_raw.sort_values(['_feed', 'date'])
             .drop_duplicates(subset=['_feed', 'date'], keep='last')
+        )
+        open_lookup = dict(
+            zip(zip(work_raw['_feed'], work_raw['date']), work_raw['open'])
         )
         close_lookup = dict(
             zip(zip(work_raw['_feed'], work_raw['date']), work_raw['close'])
@@ -297,9 +301,11 @@ class DataManager:
         dates_col = sel['date'].tolist()
 
         full = cls._finalize_contract_series(sel, symbol, 'main_adj')
+        opens = full['open'].to_numpy(dtype='float64')
         closes = full['close'].to_numpy(dtype='float64')
         logret = np.zeros(len(full), dtype='float64')
         prev_valid_dt = None
+        prev_valid_fname = None
         for idx, (fname, dt) in enumerate(zip(feed_col, dates_col)):
             cur = float(closes[idx])
             if not (math.isfinite(cur) and cur > 0):
@@ -307,11 +313,32 @@ class DataManager:
             # Look up the active contract's close specifically on the previous
             # valid continuous date so a sparse contract never double-counts
             # returns already accumulated by the prior contract across a gap.
+            # When the incoming contract has no print on ``prev_valid_dt``,
+            # combine overnight on ``prev_valid_fname`` + intraday on ``fname``.
             if prev_valid_dt is not None:
                 prev = close_lookup.get((fname, prev_valid_dt))
                 if prev is not None and math.isfinite(float(prev)) and float(prev) > 0:
                     logret[idx] = math.log(cur / float(prev))
+                else:
+                    overnight_lr = 0.0
+                    if prev_valid_fname is not None:
+                        old_prev = close_lookup.get((prev_valid_fname, prev_valid_dt))
+                        old_open = open_lookup.get((prev_valid_fname, dt))
+                        if (
+                            old_prev is not None and old_open is not None
+                            and math.isfinite(float(old_prev)) and float(old_prev) > 0
+                            and math.isfinite(float(old_open)) and float(old_open) > 0
+                        ):
+                            overnight_lr = math.log(float(old_open) / float(old_prev))
+                    open_cur = float(opens[idx])
+                    intraday_lr = (
+                        math.log(cur / open_cur)
+                        if (math.isfinite(open_cur) and open_cur > 0)
+                        else 0.0
+                    )
+                    logret[idx] = overnight_lr + intraday_lr
             prev_valid_dt = dt
+            prev_valid_fname = fname
         full['_cum'] = np.cumsum(logret)
 
         if start_date:

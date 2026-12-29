@@ -475,6 +475,8 @@ def test_alert_snapshot_locks_reference_cash_regardless_of_historical_pnl():
     assert snap['ref_cash'] == pytest.approx(50_000.0)
     assert snap['equity'] == pytest.approx(50_000.0)
     assert snap['available'] == pytest.approx(50_000.0 - snap['margin_used'])
+    assert snap['projected_margin'] == pytest.approx(_row(snap)['est_margin'])
+    assert snap['projected_available'] == pytest.approx(50_000.0 - snap['projected_margin'])
     assert _row(snap)['delta_lots'] == 1
     assert _row(snap)['target_lots'] == 1
 

@@ -2268,7 +2268,6 @@ def test_backtest_api_persists_execution_config_and_product_close_today_fee(clie
     run_detail = client.get(f"/api/runs/{resp.json()['run_id']}").json()
     assert run_detail['config'] == {
         'roll_mode': 'oi',
-        'compound': True,
         'limit_lock_pct': 0.035,
         'min_volume': 50.0,
     }

@@ -239,8 +239,9 @@ def start_factor_evaluation(body: FactorEvaluateRequest):
             buffer=body.buffer,
             ts_threshold=body.ts_threshold,
             check_library_corr=body.check_library_corr,
+            cancel_check=lambda: job.cancel_requested,
         )
-        if job.cancel_requested:
+        if job.cancel_requested or outcome.get('cancelled'):
             store.finish_run(run_id, status='cancelled')
             return {'run_id': run_id, 'cancelled': True}
         job.progress = 0.9
